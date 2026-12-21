@@ -53,7 +53,7 @@ data class EmbyLoginOutcome(
 )
 
 /**
- * Native Android Emby authentication client used by the Media Remote app.
+ * Native Android Emby authentication client used by the EMBY External Launcher app.
  *
  * Flow (same architecture as the launcher's desktop EmbyApiClient, but executed
  * directly by the Android app so the selected LAN Emby server can be reached
@@ -214,7 +214,9 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
             accessToken = token,
             userId = userId,
             userName = userName,
-            serverId = serverId
+            serverId = serverId,
+            serverName = probe.server.optString("name").trim(),
+            serverVersion = probe.server.optString("version").trim()
         )
         return EmbyLoginOutcome(true, 200, "", "Authenticated", probe.server, session)
     }
@@ -300,7 +302,7 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
                 "The secure HTTPS connection to the Emby server failed. Check the certificate and server address.")
         } catch (_: UnknownHostException) {
             if (job.cancelled.get()) return cancelledResult()
-            return EmbyHttpResult(0, "", "EMBY_UNAVAILABLE",
+            return EmbyHttpResult(0, "", "EMBY_DNS_ERROR",
                 "The Emby server hostname could not be resolved. Check the server address and network.")
         } catch (_: ConnectException) {
             if (job.cancelled.get()) return cancelledResult()

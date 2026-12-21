@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MediaRemote"
+rootProject.name = "EMBY External Launcher"
 include(":app")

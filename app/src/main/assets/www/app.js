@@ -1,4 +1,4 @@
-/* Media Remote — WebView remote UI logic.
+/* EMBY External Launcher — WebView remote UI logic.
  *
  * The UI is deliberately framework-free: it opens one WebSocket to the Windows
  * key-injection receiver, authenticates with the pairing PIN, sends whitelisted
@@ -80,6 +80,18 @@
         PLAYBACK_FAILED: 'The external player could not switch to that item.'
     };
 
+    // True when the native shell launched this WebView as the standalone
+    // EMBY External Launcher Remote Control (no Emby login, no library UI).
+    var REMOTE_ONLY = (function () {
+        try {
+            if (/[?&]remoteOnly=1(?:&|$)/.test(window.location.search || '')) return true;
+            if (window.AndroidRemote && typeof window.AndroidRemote.isRemoteOnly === 'function') {
+                return window.AndroidRemote.isRemoteOnly() === true;
+            }
+        } catch (e) { /* ignore */ }
+        return false;
+    })();
+
     var state = {
         config: loadConfig(),
         ws: null,
@@ -116,6 +128,7 @@
         discoveredReceivers: [],
         receiverDiscovering: false,
         receiverDiscoveryTimer: null,
+        remoteDiscoveryUiTimer: null,
         embyServers: [],
         embyDiscovering: false,
         embyDiscoveryTimer: null,
@@ -186,6 +199,36 @@
             host: '', port: DEFAULT_PORT, pin: DEFAULT_PIN, token: '', username: '', authMode: 'emby',
             embyServerUrl: '', embyServerName: '', embyServerId: ''
         };
+        if (REMOTE_ONLY) {
+            // Remote-only mode reads receiver connection data from the native
+            // Keystore-backed store and never from localStorage.
+            var remoteFallback = {
+                host: '', port: DEFAULT_PORT, pin: '', token: '', username: '', authMode: 'pin',
+                embyServerUrl: '', embyServerName: '', embyServerId: ''
+            };
+            try {
+                if (window.AndroidRemote && typeof window.AndroidRemote.loadRemoteConnection === 'function') {
+                    var nativeRaw = window.AndroidRemote.loadRemoteConnection();
+                    var nativeCfg = JSON.parse(nativeRaw || '{}');
+                    if (nativeCfg && typeof nativeCfg === 'object' && typeof nativeCfg.host === 'string' && nativeCfg.host) {
+                        var remotePort = Number(nativeCfg.port);
+                        if (!isFinite(remotePort) || remotePort < 1 || remotePort > 65535) remotePort = DEFAULT_PORT;
+                        var remoteToken = typeof nativeCfg.token === 'string' ? nativeCfg.token : '';
+                        var remotePin = typeof nativeCfg.pin === 'string' ? nativeCfg.pin : '';
+                        return {
+                            host: nativeCfg.host.trim(),
+                            port: Math.floor(remotePort),
+                            pin: remotePin,
+                            token: remoteToken,
+                            username: '',
+                            authMode: remoteToken ? 'token' : 'pin',
+                            embyServerUrl: '', embyServerName: '', embyServerId: ''
+                        };
+                    }
+                }
+            } catch (e) { /* ignore, fall through to empty remote config */ }
+            return remoteFallback;
+        }
         try {
             var raw = window.localStorage.getItem(STORAGE_KEY);
             var legacy = false;
@@ -217,6 +260,20 @@
     }
 
     function persistConfig() {
+        if (REMOTE_ONLY) {
+            try {
+                if (window.AndroidRemote && typeof window.AndroidRemote.saveRemoteConnection === 'function') {
+                    window.AndroidRemote.saveRemoteConnection(
+                        state.config.host || '',
+                        Number(state.config.port) || DEFAULT_PORT,
+                        state.config.pin || '',
+                        state.config.token || '',
+                        (state.config.authMode === 'token' && state.config.token) ? 'token' : 'pin'
+                    );
+                }
+            } catch (e) { /* secure storage unavailable: keep in-memory only */ }
+            return;
+        }
         try {
             window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
                 host: state.config.host || '',
@@ -374,16 +431,31 @@
         var cfg = state.config;
 
         if (!cfg || !cfg.host) {
+            if (REMOTE_ONLY && state.formConnecting) {
+                setRemoteFormBusy(false);
+                showRemotePinError('Enter the PC address and pairing PIN.');
+                if (!state.sheetOpen) openConnectionWizard({ message: 'Enter the PC address and pairing PIN.' });
+            }
             updateUI();
             return;
         }
 
         var mode = options.useLegacyPin ? 'pin' :
-            options.forceEmby ? 'emby' : (cfg.authMode || 'emby');
-        if (mode === 'token' && !cfg.token) mode = 'emby';
-        if (mode === 'emby' && (!cfg.username || !(state.password || options.password))) {
-            openSheet();
-            return;
+            options.forceEmby ? 'emby' : (cfg.authMode || (REMOTE_ONLY ? 'pin' : 'emby'));
+        if (REMOTE_ONLY) {
+            // Receiver auth is strictly independent of the Emby account.
+            mode = cfg.token ? 'token' : 'pin';
+            if (mode === 'pin' && !cfg.pin) {
+                if (state.formConnecting) setRemoteFormBusy(false);
+                openConnectionWizard({ message: 'Enter the pairing PIN shown in the desktop launcher.' });
+                return;
+            }
+        } else {
+            if (mode === 'token' && !cfg.token) mode = 'emby';
+            if (mode === 'emby' && (!cfg.username || !(state.password || options.password))) {
+                openSheet();
+                return;
+            }
         }
         state.pendingAuthMode = mode;
 
@@ -430,8 +502,13 @@
             state.wsState = 'offline';
             state.lastConnectError = 'Invalid PC address';
             if (state.formConnecting) {
-                setFormBusy(false);
-                showTestResult('error', 'The receiver address is not valid. Check the PC address and port.');
+                if (REMOTE_ONLY) {
+                    setRemoteFormBusy(false);
+                    showRemotePinError('The receiver address is not valid. Check the PC address and port.');
+                } else {
+                    setFormBusy(false);
+                    showTestResult('error', 'The receiver address is not valid. Check the PC address and port.');
+                }
             }
             updateUI();
             scheduleReconnect();
@@ -444,8 +521,13 @@
             if (state.ws !== ws || state.authenticated) return;
             state.lastConnectError = 'Connection timed out';
             if (state.formConnecting) {
-                setFormBusy(false);
-                showTestResult('error', 'Connection timed out. Check that the receiver is running and both devices are on the same Wi-Fi.');
+                if (REMOTE_ONLY) {
+                    setRemoteFormBusy(false);
+                    showRemotePinError('Connection timed out. Check that the desktop launcher is running and both devices are on the same Wi-Fi.');
+                } else {
+                    setFormBusy(false);
+                    showTestResult('error', 'Connection timed out. Check that the receiver is running and both devices are on the same Wi-Fi.');
+                }
             }
             try {
                 ws.close();
@@ -535,9 +617,16 @@
         }
 
         if (state.formConnecting) {
-            setFormBusy(false);
-            if (!state.authFailed) {
-                showTestResult('error', 'Could not reach Emby Remote on your PC. Check that Emby External Launcher is running and both devices are on the same Wi-Fi.');
+            if (REMOTE_ONLY) {
+                setRemoteFormBusy(false);
+                if (!state.authFailed) {
+                    showRemotePinError('Could not reach the desktop launcher. Check that it is running and both devices are on the same Wi-Fi.');
+                }
+            } else {
+                setFormBusy(false);
+                if (!state.authFailed) {
+                    showTestResult('error', 'Could not reach Emby Remote on your PC. Check that Emby External Launcher is running and both devices are on the same Wi-Fi.');
+                }
             }
         }
 
@@ -563,6 +652,22 @@
     }
 
     function reconnectNow() {
+        if (REMOTE_ONLY) {
+            if (!state.config.host) {
+                openConnectionWizard({});
+                return;
+            }
+            if (state.authFailed) {
+                openConnectionWizard({ message: state.authError });
+                return;
+            }
+            state.manualDisconnect = false;
+            state.lastConnectError = '';
+            state.reconnectAttempt = 0;
+            if (state.reconnectTimer) state.reconnectTimer = clearTimer(state.reconnectTimer);
+            connect({ reset: true });
+            return;
+        }
         if (!state.config.host) {
             openConnectionWizard({ step: 1 });
             return;
@@ -612,9 +717,10 @@
         state.directEmbySignedIn = false;
         state.password = '';
         state.config.token = '';
-        state.config.authMode = 'emby';
+        state.config.authMode = REMOTE_ONLY ? 'pin' : 'emby';
         state.config.host = '';
         state.config.port = DEFAULT_PORT;
+        if (REMOTE_ONLY) state.config.pin = '';
         state.config.username = '';
         state.config.embyServerUrl = '';
         state.config.embyServerName = '';
@@ -1026,8 +1132,15 @@
             }
 
             if (state.formConnecting) {
-                setFormBusy(false);
-                hideTestResult();
+                if (REMOTE_ONLY) {
+                    setRemoteFormBusy(false);
+                    showRemotePinError('');
+                } else {
+                    setFormBusy(false);
+                    hideTestResult();
+                }
+                closeSheet();
+            } else if (REMOTE_ONLY && state.sheetOpen) {
                 closeSheet();
             }
             updateUI();
@@ -1068,6 +1181,45 @@
             var code = typeof message.code === 'string' ? message.code : 'ERROR';
             var text = (typeof message.message === 'string' && message.message) ||
                 ERROR_TEXT[code] || 'Remote error.';
+
+            if (REMOTE_ONLY) {
+                // Remote Control never touches the Emby account on errors.
+                if (code === 'AUTH_REQUIRED') {
+                    reconnectNow();
+                    return;
+                }
+                if (code === 'AUTH_EXPIRED' || code === 'AUTH_FAILED' || code === 'RATE_LIMITED' ||
+                    code === 'FORBIDDEN_USER' || code === 'BAD_REQUEST') {
+                    clearConnectTimeout();
+                    if (code === 'AUTH_EXPIRED' || (code === 'AUTH_FAILED' && state.pendingAuthMode === 'token')) {
+                        state.config.token = '';
+                        state.config.authMode = 'pin';
+                        persistConfig();
+                    }
+                    state.authenticated = false;
+                    state.authFailed = true;
+                    state.manualDisconnect = true;
+                    state.wsState = 'error';
+                    state.authError = text;
+                    state.lastConnectError = text;
+                    state.pendingAuthMode = '';
+                    setFormBusy(false);
+                    setRemoteFormBusy(false);
+                    if (state.sheetOpen) {
+                        showRemotePinError(text);
+                    } else {
+                        openConnectionWizard({ message: text });
+                    }
+                    updateUI();
+                    showToast(text, 'error', 2400);
+                    try {
+                        if (state.ws) state.ws.close();
+                    } catch (e) { /* ignore */ }
+                    return;
+                }
+                showToast(text, 'error', 2200);
+                return;
+            }
 
             if (code === 'AUTH_EXPIRED' ||
                 (code === 'AUTH_FAILED' && state.pendingAuthMode === 'token')) {
@@ -1353,12 +1505,12 @@
                 targetText = 'Checking playback status on the PC…';
             }
         } else if (state.authFailed || state.wsState === 'error') {
-            var embyMode = state.config.authMode === 'emby';
+            var embyMode = !REMOTE_ONLY && state.config.authMode === 'emby';
             pillState = 'error';
-            pillLabel = embyMode ? 'Sign in' : 'PIN error';
-            pillAria = 'Connection status: ' + (embyMode ? 'Sign in failed.' : 'PIN rejected.') + ' Tap to open connection settings.';
+            pillLabel = embyMode ? 'Sign in' : (REMOTE_ONLY ? 'Reconnect' : 'PIN error');
+            pillAria = 'Connection status: ' + (embyMode ? 'Sign in failed.' : (REMOTE_ONLY ? 'Remote connection needs attention.' : 'PIN rejected.')) + ' Tap to open connection settings.';
             targetState = 'error';
-            targetText = state.authError || (embyMode ? 'Sign in failed — open connection settings' : 'PIN rejected — open connection settings');
+            targetText = state.authError || (embyMode ? 'Sign in failed — open connection settings' : (REMOTE_ONLY ? 'Not connected — open connection settings' : 'PIN rejected — open connection settings'));
             targetTitle = targetText;
         } else if (state.wsState === 'connecting') {
             pillState = 'connecting';
@@ -1373,7 +1525,7 @@
             pillAria = 'Connection status: Offline. Tap to reconnect.';
             targetState = 'offline';
             if (!state.config.host) {
-                targetText = 'Connect to your Emby server';
+                targetText = REMOTE_ONLY ? 'Connect to your PC to use Remote Control' : 'Connect to your Emby server';
             } else if (state.manualDisconnect) {
                 targetText = state.authError || 'Disconnected · tap the status pill to reconnect';
             } else if (state.reconnectTimer) {
@@ -1401,7 +1553,11 @@
         }
         if (el.receiverMeta) {
             if (state.wsState === 'connected') {
-                el.receiverMeta.textContent = state.receiverVersion ? 'Emby Remote v' + state.receiverVersion : 'Emby Remote connected';
+                if (REMOTE_ONLY) {
+                    el.receiverMeta.textContent = state.receiverVersion ? 'PC connected · v' + state.receiverVersion : 'PC connected';
+                } else {
+                    el.receiverMeta.textContent = state.receiverVersion ? 'Emby Remote v' + state.receiverVersion : 'Emby Remote connected';
+                }
             } else if (state.config.host) {
                 el.receiverMeta.textContent = 'Saved ' + address;
             } else {
@@ -1607,7 +1763,185 @@
             };
         });
         state.discoveredServers = state.discoveredReceivers;
+        if (state.remoteDiscoveryUiTimer) {
+            state.remoteDiscoveryUiTimer = clearTimer(state.remoteDiscoveryUiTimer);
+        }
+        if (REMOTE_ONLY) {
+            renderRemoteReceivers();
+            finalizeRemoteDiscoveryStatus();
+        }
     };
+
+    // ------------------------------------------------------- Remote-only pairing UI
+
+    function setRemoteDiscoveryStatus(stateName, text) {
+        if (!el.remoteDiscoveryStatus) return;
+        el.remoteDiscoveryStatus.textContent = text;
+        el.remoteDiscoveryStatus.setAttribute('data-state', stateName || 'searching');
+    }
+
+    function renderRemoteReceivers() {
+        if (!el.remoteReceiverList) return;
+        el.remoteReceiverList.innerHTML = '';
+        for (var i = 0; i < state.discoveredReceivers.length; i++) {
+            (function (receiver) {
+                var card = createEl('button', 'conn-server-card');
+                card.type = 'button';
+                card.setAttribute('role', 'listitem');
+                card.setAttribute('data-receiver-id', receiver.id || '');
+                var icon = createEl('span', 'conn-server-icon');
+                icon.appendChild(svgUse('i-mouse', 'icon'));
+                card.appendChild(icon);
+                var copy = createEl('span', 'conn-server-copy');
+                copy.appendChild(createEl('strong', 'conn-server-name', receiver.name || 'Windows PC'));
+                copy.appendChild(createEl('span', 'conn-server-url', receiver.host + ':' + receiver.port));
+                card.appendChild(copy);
+                card.appendChild(svgUse('i-forward', 'icon conn-server-arrow'));
+                card.addEventListener('click', function () {
+                    fillRemoteReceiver(receiver);
+                });
+                el.remoteReceiverList.appendChild(card);
+            })(state.discoveredReceivers[i]);
+        }
+    }
+
+    function finalizeRemoteDiscoveryStatus() {
+        if (!el.remoteDiscoveryStatus) return;
+        if (state.discoveredReceivers.length > 0) {
+            setRemoteDiscoveryStatus(
+                'found',
+                state.discoveredReceivers.length === 1
+                    ? '1 PC found — tap it, then enter the pairing PIN.'
+                    : state.discoveredReceivers.length + ' PCs found — tap one, then enter the pairing PIN.'
+            );
+        } else {
+            setRemoteDiscoveryStatus(
+                'empty',
+                'No receivers found automatically. Make sure the desktop launcher is open on the same Wi-Fi, or enter the PC address and PIN below.'
+            );
+        }
+    }
+
+    function startRemoteReceiverDiscovery() {
+        if (state.remoteDiscoveryUiTimer) state.remoteDiscoveryUiTimer = clearTimer(state.remoteDiscoveryUiTimer);
+        state.discoveredReceivers = [];
+        renderRemoteReceivers();
+        setRemoteDiscoveryStatus('searching', 'Searching for PCs running EMBY External Launcher on your network…');
+        if (!window.AndroidRemote || typeof window.AndroidRemote.discover !== 'function') {
+            finalizeRemoteDiscoveryStatus();
+            return;
+        }
+        state.receiverDiscovering = false;
+        requestReceiverDiscovery();
+        state.remoteDiscoveryUiTimer = window.setTimeout(function () {
+            state.remoteDiscoveryUiTimer = null;
+            finalizeRemoteDiscoveryStatus();
+        }, 3400);
+    }
+
+    function showRemotePinError(message) {
+        showConnError(el.remotePinError, message || '');
+    }
+
+    function setRemoteFormBusy(busy) {
+        state.formConnecting = busy === true;
+        if (el.remoteConnectBtn) {
+            el.remoteConnectBtn.disabled = state.formConnecting;
+            el.remoteConnectBtn.textContent = state.formConnecting ? 'Connecting…' : 'Connect';
+        }
+        if (el.remoteRescanBtn) el.remoteRescanBtn.disabled = state.formConnecting;
+        if (el.remoteHostInput) el.remoteHostInput.disabled = state.formConnecting;
+        if (el.remotePortInput) el.remotePortInput.disabled = state.formConnecting;
+        if (el.remotePinInput) el.remotePinInput.disabled = state.formConnecting;
+    }
+
+    function fillRemoteReceiver(receiver) {
+        if (!receiver) return;
+        if (el.remoteHostInput) el.remoteHostInput.value = receiver.host || '';
+        if (el.remotePortInput) el.remotePortInput.value = String(receiver.port || DEFAULT_PORT);
+        showRemotePinError('');
+        try {
+            if (el.remotePinInput) {
+                el.remotePinInput.focus();
+                el.remotePinInput.select();
+            }
+        } catch (e) { /* ignore */ }
+    }
+
+    function openRemoteWizard(options) {
+        options = options || {};
+        if (state.settingsSheetOpen) closeSettingsSheet();
+        if (state.touchpad.open) exitTouchpad();
+        if (state.playerSheetOpen) closePlayerSheet();
+        if (state.sheetHideTimer) {
+            state.sheetHideTimer = clearTimer(state.sheetHideTimer);
+            el.sheetBackdrop.classList.remove('is-open');
+        }
+        if (el.connStep1) el.connStep1.hidden = true;
+        if (el.connStep2) el.connStep2.hidden = true;
+        if (el.connStep3) el.connStep3.hidden = true;
+        if (el.connRemotePin) el.connRemotePin.hidden = false;
+        if (el.connEyebrow) el.connEyebrow.textContent = 'Remote Control';
+        if (el.sheetTitle) el.sheetTitle.textContent = 'Connect to your PC';
+        if (el.remoteHostInput) el.remoteHostInput.value = state.config.host || '';
+        if (el.remotePortInput) el.remotePortInput.value = String(state.config.port || DEFAULT_PORT);
+        if (el.remotePinInput) {
+            el.remotePinInput.value = state.config.pin || '';
+        }
+        showRemotePinError('');
+        if (!state.formConnecting) setRemoteFormBusy(false);
+        el.sheetBackdrop.hidden = false;
+        state.sheetOpen = true;
+        document.body.classList.add('sheet-open');
+        refreshOverlayBridge();
+        startRemoteReceiverDiscovery();
+        if (options.message) showRemotePinError(options.message);
+        window.requestAnimationFrame(function () {
+            if (state.sheetOpen) el.sheetBackdrop.classList.add('is-open');
+        });
+        window.setTimeout(function () {
+            try {
+                if (state.sheetOpen && el.remotePinInput) el.remotePinInput.focus();
+            } catch (e) { /* ignore */ }
+        }, 200);
+    }
+
+    function submitRemotePinConnection() {
+        if (state.formConnecting) return;
+        var host = el.remoteHostInput ? String(el.remoteHostInput.value || '').trim() : '';
+        var portText = el.remotePortInput ? String(el.remotePortInput.value || '').trim() : '';
+        var pin = el.remotePinInput ? String(el.remotePinInput.value || '').trim() : '';
+        if (!pin && state.config.host && host === state.config.host &&
+            Number(portText || DEFAULT_PORT) === Number(state.config.port || DEFAULT_PORT) &&
+            state.config.pin) {
+            pin = state.config.pin;
+        }
+        var parsed = parseConnectionInput(host, portText, pin);
+        if (!parsed.ok) {
+            showRemotePinError(parsed.message);
+            try {
+                if (parsed.field === 'pin' && el.remotePinInput) el.remotePinInput.focus();
+                else if (parsed.field === 'port' && el.remotePortInput) el.remotePortInput.focus();
+                else if (el.remoteHostInput) el.remoteHostInput.focus();
+            } catch (e) { /* ignore */ }
+            return;
+        }
+        showRemotePinError('');
+        state.config.host = parsed.config.host;
+        state.config.port = parsed.config.port;
+        state.config.pin = parsed.config.pin;
+        state.config.token = '';
+        state.config.authMode = 'pin';
+        state.config.username = '';
+        state.config.embyServerUrl = '';
+        state.config.embyServerName = '';
+        state.config.embyServerId = '';
+        state.password = '';
+        persistConfig();
+        state.formConnecting = true;
+        setRemoteFormBusy(true);
+        connect({ reset: true });
+    }
 
     // ------------------------------------------------------- Emby UDP 7359 discovery
 
@@ -1788,6 +2122,10 @@
     // ------------------------------------------------------- wizard UI
 
     function openConnectionWizard(options) {
+        if (REMOTE_ONLY) {
+            openRemoteWizard(options || {});
+            return;
+        }
         options = options || {};
         if (state.settingsSheetOpen) closeSettingsSheet();
         if (state.touchpad.open) exitTouchpad();
@@ -3775,6 +4113,34 @@
                 openConnectionWizard({ step: state.config.embyServerUrl ? 3 : 1 });
             });
         }
+        if (el.remoteConnectBtn) {
+            el.remoteConnectBtn.addEventListener('click', submitRemotePinConnection);
+        }
+        if (el.remoteRescanBtn) {
+            el.remoteRescanBtn.addEventListener('click', startRemoteReceiverDiscovery);
+        }
+        var bindRemoteInput = function (node) {
+            if (!node) return;
+            node.addEventListener('input', function () { showRemotePinError(''); });
+            node.addEventListener('keydown', function (event) {
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    submitRemotePinConnection();
+                }
+            });
+        };
+        bindRemoteInput(el.remoteHostInput);
+        bindRemoteInput(el.remotePortInput);
+        bindRemoteInput(el.remotePinInput);
+        if (el.exitRemoteBtn) {
+            el.exitRemoteBtn.addEventListener('click', function () {
+                try {
+                    if (window.AndroidRemote && typeof window.AndroidRemote.exitRemote === 'function') {
+                        window.AndroidRemote.exitRemote();
+                    }
+                } catch (e) { /* ignore */ }
+            });
+        }
         if (el.liveVideoEnabledToggle) {
             el.liveVideoEnabledToggle.addEventListener('change', function () {
                 if (!state.liveBg) return;
@@ -4095,6 +4461,19 @@
         el.settingsSheet = document.getElementById('settingsSheet');
         el.closeSettingsBtn = document.getElementById('closeSettingsBtn');
         el.openConnectionSettingsBtn = document.getElementById('openConnectionSettingsBtn');
+        el.brandTitle = document.getElementById('brandTitle');
+        el.brandSubtitle = document.getElementById('brandSubtitle');
+        el.embyLibraryRefreshSection = document.getElementById('embyLibraryRefreshSection');
+        el.remoteOnlyLauncherSection = document.getElementById('remoteOnlyLauncherSection');
+        el.exitRemoteBtn = document.getElementById('exitRemoteBtn');
+        el.remoteDiscoveryStatus = document.getElementById('remoteDiscoveryStatus');
+        el.remoteReceiverList = document.getElementById('remoteReceiverList');
+        el.remoteHostInput = document.getElementById('remoteHostInput');
+        el.remotePortInput = document.getElementById('remotePortInput');
+        el.remotePinInput = document.getElementById('remotePinInput');
+        el.remotePinError = document.getElementById('remotePinError');
+        el.remoteConnectBtn = document.getElementById('remoteConnectBtn');
+        el.remoteRescanBtn = document.getElementById('remoteRescanBtn');
         el.liveVideoEnabledToggle = document.getElementById('liveVideoEnabledToggle');
         el.glassOpacitySlider = document.getElementById('glassOpacitySlider');
         el.glassOpacityValue = document.getElementById('glassOpacityValue');
@@ -4152,11 +4531,47 @@
         el.playerRefreshBtn = document.getElementById('playerRefreshBtn');
     }
 
+    function applyRemoteOnlyUi() {
+        if (!REMOTE_ONLY) return;
+        try { document.body.classList.add('remote-only'); } catch (e) { /* ignore */ }
+        document.title = 'EMBY External Launcher';
+        if (el.brandTitle) el.brandTitle.textContent = 'EMBY External Launcher';
+        if (el.brandSubtitle) el.brandSubtitle.textContent = 'PC Remote Control';
+        if (el.openLibraryBtn) el.openLibraryBtn.hidden = true;
+        if (el.libraryView) el.libraryView.hidden = true;
+        if (el.playerSettingsBtn) el.playerSettingsBtn.hidden = true;
+        if (el.embyLibraryRefreshSection) el.embyLibraryRefreshSection.hidden = true;
+        if (el.remoteOnlyLauncherSection) el.remoteOnlyLauncherSection.hidden = false;
+        if (el.openConnectionSettingsBtn) el.openConnectionSettingsBtn.textContent = 'Remote connection & PIN';
+        var main = document.querySelector('main.remote');
+        if (main) main.setAttribute('aria-label', 'Remote control for the desktop launcher');
+    }
+
     function init() {
         cacheElements();
         bindButtons();
         bindUi();
+        applyRemoteOnlyUi();
         initializeLiveBackground();
+
+        if (REMOTE_ONLY) {
+            // Standalone Remote Control: never initialise Emby session/library code.
+            state.initRestorePromise = Promise.resolve(null);
+            updateUI();
+            updateTouchpadStatus();
+            requestReceiverDiscovery();
+            var remoteReady = state.config.host && (
+                (state.config.authMode === 'token' && state.config.token) ||
+                (state.config.authMode === 'pin' && state.config.pin)
+            );
+            if (remoteReady) {
+                connect();
+            } else {
+                openConnectionWizard({});
+            }
+            return;
+        }
+
         state.initRestorePromise = initializeLibrary();
         initializeEmbyLibraryRefresh();
         updateUI();

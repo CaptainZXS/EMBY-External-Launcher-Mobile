@@ -8,13 +8,13 @@
     <!-- Remote body -->
     <path
         android:fillColor="#10231B"
-        android:strokeColor="#63D67F"
+        android:strokeColor="#52B54B"
         android:strokeWidth="2.5"
         android:pathData="M48,22 H60 A12,12 0 0 1 72,34 V74 A12,12 0 0 1 60,86 H48 A12,12 0 0 1 36,74 V34 A12,12 0 0 1 48,22 Z" />
 
     <!-- Play button -->
     <path
-        android:fillColor="#63D67F"
+        android:fillColor="#52B54B"
         android:pathData="M54,34 A10,10 0 1 1 54,54 A10,10 0 1 1 54,34 Z" />
     <path
         android:fillColor="#08130F"
@@ -22,14 +22,14 @@
 
     <!-- Lower remote keys -->
     <path
-        android:fillColor="#63D67F"
+        android:fillColor="#52B54B"
         android:pathData="M54,61.5 A2,2 0 1 1 54,65.5 A2,2 0 1 1 54,61.5 Z" />
     <path
-        android:fillColor="#63D67F"
+        android:fillColor="#52B54B"
         android:fillAlpha="0.65"
         android:pathData="M54,69.5 A2,2 0 1 1 54,73.5 A2,2 0 1 1 54,69.5 Z" />
     <path
-        android:fillColor="#63D67F"
+        android:fillColor="#52B54B"
         android:fillAlpha="0.38"
         android:pathData="M54,77.5 A2,2 0 1 1 54,81.5 A2,2 0 1 1 54,77.5 Z" />
 </vector>

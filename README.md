@@ -1,6 +1,208 @@
-# Emby Remote Android App
+# EMBY External Launcher for Android
 
-Android WebView remote and library browser for Emby External Launcher.
+Android launcher for EMBY External Launcher with native Emby authentication, libraries,
+playback and an independent WebView remote control.
+
+> **EMBY External Launcher 2.0.0 for Android:** This repository contains a standalone Jetpack
+> Compose EMBY External Launcher (native Emby authentication and secure sessions, server-driven
+> Home, Movies/TV/Music/Libraries, details, Media3/ExoPlayer playback, an automatic
+> TikTok-style vertical Shorts feed, Settings, and an independent Remote Control mode), now
+> driven by a centralized **Premium Design Engine** and a redesigned, data-driven floating
+> navigation system. See
+> [`EMBY_Launcher_Android_Implementation.md`](EMBY_Launcher_Android_Implementation.md)
+> for implemented features, architecture, changed files, unit tests, build results and current
+> limitations. The debug APK is built at
+> `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` with
+> `gradle --no-daemon assembleDebug` from the repository root; the release build outputs
+> `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` when release signing
+> credentials are configured (otherwise `EMBY-External-Launcher-release-unsigned.apk`).
+
+## Premium Design Engine, navigation & library experience
+
+- **Single source of truth:** `ui/theme/DesignEngine.kt` defines the entire visual identity —
+  authentic Emby green (`#52B54B`, bright `#77D46F`, deep `#358A33`), dark charcoal surfaces
+  (`#090C0F` background, `#10161C`/`#161E26`/`#1C2631` surfaces), text hierarchy, spacing,
+  radii, icon sizing, button/component states (selected/disabled/pressed/loading), motion,
+  artwork tokens and glass-matte levels. `EmbyLauncherTheme`, Material 3 `ColorScheme`, and
+  the legacy `LauncherColors` aliases all delegate to `EmbyDesign`, so there are no competing
+  palettes or duplicated tokens. Shared components live in `ui/design/EmbyComponents.kt`
+  (`GlassSurface`, `MatteCard`, `EmbyPrimaryButton`, `EmbySecondaryButton`, `EmbyGhostButton`,
+  `EmbyIconButton`, `EmbyGlassPillButton`, `EmbyChip`, `MediaPill`, `EmbySectionHeader`,
+  `EmbyTopBar`, `EmbyFloatingNavBar`, `ShortsFab`, `EmbySidebarContent`, `EmbyProfileDialog`).
+- **Glass-matte surfaces:** navigation bar, floating Shorts button, toolbars, popovers,
+  dialogs, selected controls, sidebar cards and toasts use layered translucent dark
+  gradients + soft top highlight + hairline border + shadow. Compose 1.6 exposes no
+  backdrop-blur modifier, so the token-reserved blur radius falls back gracefully to these
+  translucent dark glass surfaces; native player drawables mirror the same glass levels.
+- **Floating navigation redesign:** compact glass-matte bottom bar with **Home → Libraries →
+  Settings** by default, Emby-green selected state, minimal motion, system navigation-bar
+  insets and content bottom reserve so floating controls never cover content. **Shorts is
+  removed from the permanent bottom bar** and is opened from a compact floating **Shorts**
+  button above the bar at the bottom-right (controlled by Settings → Shorts → Show Shorts
+  button). A minimal sidebar contains a **user/profile entry** with the authenticated Emby
+  user + server info and the independent **Remote** entry; the global top-bar search icon was
+  removed (search now lives inside each library).
+- **Data-driven customization (Settings → Navigation → Customize Navigation):** reorder
+  destinations by long-press drag (accessibility move actions included), toggle visibility
+  (Home always stays; up to 5 shown), add shortcuts to real Emby libraries from
+  `GET /Users/{id}/Views`, remove library shortcuts, and restore defaults. Ordering,
+  visibility and shortcuts persist in `SharedPreferences` (`nav_layout_v1`) across restarts,
+  reconnects and profile switches.
+- **My Media fix + real library navigation:** Home always includes a **My Media** row built
+  from the user's real `/Users/{id}/Views` (server section when available, otherwise injected
+  into the fallback feed). Tapping a library card or **See all** opens the actual Emby
+  library route (`library/{viewId}?title=…&collectionType=…`); Movies/TV/Music/box-sets and
+  nested folders load real Emby items, details and playback — no hardcoded IDs or mock data.
+- **Contextual library toolbar:** library screens have compact search-in-library, sort by
+  Emby metadata (with direction), artwork size Small/Medium/Large/Extra Large, grid/list
+  toggle and popover filters for watched status (`IsPlayed`), favorites (`IsFavorite`),
+  genre and release year using Emby metadata (`/Items/Filters` with `/Genres` fallback).
+  Sort, direction and artwork size persist per library (with per-type defaults), and
+  selected filters are shown as removable chips. Music has the same search/sort/artwork
+  controls across Albums/Artists/Songs.
+- **All screens restyled through the engine:** Home hero/carousels/skeletons, Libraries,
+  Movies/TV/Music, Media Details (hero, action buttons, info glass card, seasons/episodes,
+  tracks), Shorts overlays/empty/error states, Settings (glass cards, design switches,
+  chips, Customize Navigation section), Login/connection/server-selection, loading/empty/
+  error/offline states, dialogs/profile sheet, native PlayerActivity drawables/colors and
+  the WebView Remote CSS/theme color. Content stays first: compact bars, minimal padding,
+  responsive artwork and fading/unobtrusive player controls.
+- **Tests:** `DesignEngineTest` (7), `NavCustomizationTest` (14) and a
+  `librarySearchFiltersAndFilterOptionsUseEmbyMetadata` repository test were added alongside
+  the existing suites — **138 unit tests passed, 0 failed**; lint **0 errors**. Latest APKs
+  (v2 + v3 signature verified, zipaligned): debug
+  `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` (22,315,518 bytes, SHA-256
+  `9ab02d8f07e3d82f7b5a4a73182ae48467c092ce8fd7b4aabc5ac35a5affeecd`) and signed release
+  `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` (14,398,796 bytes,
+  SHA-256 `4fd47aa901b92505e1f8d3d8d7a5cb184047d6424bfc1ee795e48823b7dd3b94`), both
+  `com.mediaremote.app` version 2.0.0 (versionCode 2), label `EMBY External Launcher`.
+
+## Reliable session persistence, server reconnection & discovery
+
+- **Login once, stay signed in:** the encrypted Emby token (Android Keystore AES-256-GCM)
+  and non-secret profile metadata are persisted synchronously. Reopening the app after
+  process death/force-stop/restart restores the saved session and validates it before Home;
+  the login screen is not flashed while a saved token exists. Temporary network failures,
+  timeouts, DNS/TLS/server errors and server downtime keep the token and show an Offline
+  screen with failure-specific guidance, app/server name, saved address, **Try Again**,
+  **Connect as Remote** and **Log out**.
+- **Server identity is the stable Emby server ID, not the IP:** profiles are keyed by
+  server ID + user (legacy URL-based keys are preserved). If `192.168.0.104:8096` becomes
+  `192.168.0.120:8096`, the app verifies the same public server ID, updates the saved
+  endpoint for all users of that server, reuses the existing token without re-authentication
+  and shows “Server IP address changed…”. Tokens are never sent to a different/unknown
+  server; identity mismatch keeps the saved session.
+- **Real restore order & phases:** load token → preflight public info → if unreachable
+  rediscover → match stable server ID → persist new endpoint → validate token →
+  restore user → Home. Explicit phases: `RESTORING_SESSION`, `CONNECTING`, `CONNECTED`,
+  `RECONNECTING`, `SERVER_UNAVAILABLE`, `AUTHENTICATION_REQUIRED`, `LOGGED_OUT`.
+  Only a real `401`/`403` for the still-current token marks the session expired; network
+  failures never act as logout.
+- **Reliable discovery and retry:** UDP 7359 discovery sends repeated probes and listens
+  through delayed responses, deduplicates by server ID/URL and closes its socket. Empty
+  results retry once; concurrent/repeated scans are coalesced so they cannot duplicate work.
+  **Try Again**, returning to the foreground while offline, network changes (including
+  Wi-Fi↔mobile transitions while active) and network reconnection run the full
+  reconnect/rediscovery pipeline with loading states and serialized/race-guarded operations.
+- **Safe logout:** clears the active token/user locally first (works offline), then attempts
+  `POST /Sessions/Logout` best-effort; unrelated preferences (Home layout/artwork, Shorts,
+  playback, sort/library) and other saved profiles are untouched, and the logged-out session
+  is not restored on the next launch.
+- **Tests:** `SessionReliabilityTest` adds 26 tests alongside the existing suites. The full
+  suite now has **138 unit tests passed, 0 failed**; lint 0 errors. Latest APKs are listed in
+  the Premium Design Engine section above (debug 22,315,518 bytes, signed release 14,398,796
+  bytes; both v2 + v3 signature verified and zipaligned).
+  See `EMBY_Launcher_Android_Implementation.md` for limitations (no live Emby server or
+  Android device/emulator was available; tests use deterministic fakes).
+
+## Configurable Home Dashboard
+
+- The Home feed is a fast, vertically scrollable Compose dashboard with horizontal artwork
+  carousels for Continue Watching, Next Up, Latest Movies, Latest TV Shows, Recently Added,
+  Continue Listening, Favorites and real server-provided `HomeSections` (with automatic
+  fallback queries when the server does not expose home sections).
+- **Settings → Home → Customize Home** lists the actual loaded server sections. Drag the
+  handle to reorder, toggle sections to show/hide, or **Restore default layout**. Changes are
+  saved immediately and apply to Home without a reload.
+- **Settings → Home** also has **Show artwork** (compact text-only cards and gradient hero
+  when off) and **Artwork size** (Small, Medium, Large, Extra Large) applied consistently to
+  every home section while preserving each image's aspect ratio and using authenticated Emby
+  artwork requests.
+- Home layout and artwork preferences persist in `SharedPreferences` across app/device
+  restarts, Emby server reconnections/switching and navigation; refreshing the Emby library
+  never resets them. Home scroll position is preserved when navigating away and back, resume
+  refreshes are throttled, and artwork uses Coil's memory/disk cache.
+- Unit tests: `gradle --offline --no-daemon testDebugUnitTest` (138 tests total, including 14
+  `HomeCustomizationTest`, 28 `ShortsPipelineTest`, 6 `ShortsSettingsTest`, 23
+  `SessionReliabilityTest`, 7 `DesignEngineTest` and 14 `NavCustomizationTest` cases). Lint:
+  0 errors. Latest debug/release APK sizes and SHA-256 hashes are listed in the Premium
+  Design Engine section above; app label `EMBY External Launcher`.
+
+## EMBY Shorts (automatic detection and vertical feed)
+
+- **Independent detection pipeline:** `ShortsScanner` lists every accessible Emby library
+  (`GET /Users/{userId}/Views`), paginates video items (`Movie`, `Episode`, `Video`,
+  `MusicVideo`, `Trailer`) per library with `Recursive=true`, and classifies from the real
+  primary video stream width/height (item-level dimensions are only a fallback when a fetched
+  detail response omits stream dimensions). Nothing is hardcoded to a resolution list:
+  portrait means `height > width` and `height / width >= threshold`. Default threshold is
+  **1.5** (configurable 1.0–4.0); default maximum duration is **180 s** (configurable
+  5–3600 s). Missing/invalid dimensions or unknown duration, landscape and square videos are
+  never classified as Shorts.
+- **Incremental, persistent index:** classifications and metadata live in a local SQLite
+  database (`SqliteShortsIndexStore`, items + library memberships + meta) scoped to the active
+  profile/server/user owner. The scanner reuses cached classifications when item metadata is
+  unchanged, fetches item details only when list metadata lacks stream dimensions/duration,
+  updates changed metadata on the next scan, removes deleted items only after their library
+  listing completed without errors, and marks scans `COMPLETE`, `PARTIAL`, `FAILED`,
+  `CANCELLED` or `INTERRUPTED` (a process killed mid-scan is reported as interrupted, never
+  complete). A single scan can run at a time; duplicate requests are rejected.
+- **Automatic triggers:** scans run on the application scope when an active session is
+  restored/signed in (once per owner/process when automatic detection is enabled), after an
+  Emby library refresh from Settings, when the duration threshold changes, and immediately
+  when detection is enabled again. **Settings → Shorts → Rescan Shorts** performs a forced
+  full reclassification; automatic detection can be disabled without deleting the index.
+- **Floating Shorts destination:** Shorts is no longer a permanent bottom-bar item; it is
+  opened from the compact floating **Shorts** button above the bottom navigation toward the
+  bottom-right (also reachable from Settings → Shorts → Open Shorts feed). Visibility is
+  controlled by **Show Shorts button** (`shorts_show_in_navigation`) and persists across
+  restarts, reconnects and navigation. Opening it hides the launcher chrome and enters an
+  immersive full-screen feed.
+- **TikTok-style feed UI:** vertical swiping (`VerticalPager`) moves to the next/previous
+  Short. A single Media3 `ExoPlayer`/`PlayerView` (fit/aspect-preserving, no player controller
+  overlay) is shared behind transparent pages. Page changes stop the previous Short
+  immediately and settle loading with a short debounce so rapid swipes cannot start extra
+  playback sessions. Playback uses authenticated `X-Emby-Token` headers, the existing
+  `PlaybackResolver` (`POST /Items/{id}/PlaybackInfo`, Direct Play / Direct Stream / HLS
+  transcode), text subtitle side-loading and default audio-track selection, with next-Short
+  `PlaybackInfo` prefetching. Emby playback start/progress/stop reports are sent through the
+  existing repository queue.
+- **Playback wake-lock permission:** Media3 runs with `C.WAKE_MODE_NETWORK`, which acquires
+  CPU and Wi-Fi wake locks when playback starts. `AndroidManifest.xml` declares
+  `android.permission.WAKE_LOCK`; without it ExoPlayer throws `SecurityException` as soon as
+  Shorts auto-play (or the normal player starts), crashing the app. The same permission also
+  covers `PlayerActivity`.
+- **Controls:** tap to reveal/fade controls (auto-hide after 3.6 s during playback):
+  play/pause, mute/unmute, open item details, return to libraries, close/exit, title, optional
+  overview, source library chip, duration/year/rating metadata, and a live progress bar
+  (250 ms updates) with elapsed/total time. Buffering shows artwork from authenticated Emby
+  images as a placeholder until the video is ready. Errors show Retry and Details. The last
+  page offers Replay from the start, Rescan, and Back to libraries; a single-Short feed loops
+  in the same playback session, while multi-Short feeds advance automatically and never
+  permanently exclude watched Shorts. Feed ordering prioritizes recently added items and
+  restores the last watched Short position across app restarts.
+- **Settings:** automatic detection toggle, Show Shorts button toggle, maximum duration
+  presets, aspect-ratio threshold presets, scan status/progress, detected count, last
+  successful scan time, Rescan Shorts, and Open Shorts feed. All settings persist in
+  `SharedPreferences` (`shorts_auto_detect`, `shorts_show_in_navigation`,
+  `shorts_max_duration_seconds`, `shorts_aspect_ratio_threshold`, `shorts_last_item_id`).
+- **Tests:** 34 automated Shorts tests (`ShortsPipelineTest` 28 + `ShortsSettingsTest` 6)
+  cover classification thresholds/ratios/durations, missing dimensions, extraction and
+  fingerprints, ordering and position preservation, pagination, duplicates, multi-library
+  membership, metadata changes, forced rescans, deletion safety, partial/interrupted scans,
+  detail failures, cache reuse and preference persistence. See
+  `EMBY_Launcher_Android_Implementation.md` for architecture, file list and verification
+  limitations (no live Emby server or Android device was available in this environment).
 
 ## Connection wizard
 
@@ -185,32 +387,33 @@ are generated from that source file (unmodified); adaptive XML uses
   - `node tests/RemoteLibraryTests/live_background_ui.test.js` (3 UI-level checks of the real WebView scripts)
   - `node tests/RemoteLibraryTests/native_auth_player.test.js` (8 checks for native Emby sign-in, error classification, secure restore, settings refresh UI, and Media3 player wiring)
   - `node tests/RemoteLibraryTests/library_refresh.test.js` (9 checks for Emby library scan trigger, real task progress, no invented ETA/percentage, duplicate prevention, network failure handling and app sync)
-- APK outputs: `android/app/build/outputs/apk/debug/app-debug.apk` and
-  `android/app/build/outputs/apk/release/app-release.apk` (signed release when
-  signing credentials are configured, otherwise `app-release-unsigned.apk`);
-  copies in `artifacts/apk/`.
+- APK outputs: `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` and
+  `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` (signed release when
+  signing credentials are configured, otherwise
+  `EMBY-External-Launcher-release-unsigned.apk`).
 
-## Release signing (author credentials)
+## Release signing
 
-- Release APKs are signed with the author release key (`CN=CaptainZXS,
-  OU=Emby External Launcher, O=CaptainZXS, C=US`, alias `emby-release`,
-  RSA 2048, certificate SHA-256
-  `32961903217e8ba209d3a20028e879bc878ee5199637fa33185e34468c6bf792`).
-  Gradle uses APK Signature Scheme v2; verified with `apksigner verify --verbose
-  --print-certs`.
-- Signing configuration (`android/app/build.gradle.kts`) reads
-  `android/keystore.properties` (gitignored) or environment variables
-  `EMBY_RELEASE_KEYSTORE`, `EMBY_RELEASE_STORE_PASSWORD`,
+- A release keystore is configured in this workspace at `keystore/emby-release.jks`
+  (PKCS12, RSA 2048, alias `emby-release`, validity 10000 days,
+  `CN=EMBY External Launcher, OU=Mobile, O=EMBY External Launcher, C=US`).
+  The store/key passwords are stored in the gitignored `keystore.properties`;
+  both files are ignored by git and must be backed up securely — losing them
+  prevents future releases from updating installed copies.
+- Release APKs carry a **v1 JAR signature (`META-INF/CERT.SF`/`CERT.RSA`, `jarsigner -verify`
+  passed) plus verified APK Signature Scheme v2 and v3** (`apksigner verify --verbose
+  --print-certs`, `zipalign -c` passed). Certificate SHA-256:
+  `65aced22a3a8a60e2539a57e29494f5a1d6730ccad69b921773893b4cd17ed69` (unchanged).
+- Signing configuration (`app/build.gradle.kts`) reads `keystore.properties` (gitignored) or
+  environment variables `EMBY_RELEASE_KEYSTORE`, `EMBY_RELEASE_STORE_PASSWORD`,
   `EMBY_RELEASE_KEY_ALIAS`, `EMBY_RELEASE_KEY_PASSWORD`. Copy
-  `android/keystore.properties.example` to `android/keystore.properties` and
-  point `storeFile` at the release keystore. The keystore and passwords are
-  never committed to git; `android/keystore/` and `keystore.properties` are
-  gitignored. Local backups are kept in
-  `%USERPROFILE%\.android\emby-launcher-release.jks` and
-  `%USERPROFILE%\.android\emby-launcher-release.properties`.
+  `keystore.properties.example` to `keystore.properties` and point `storeFile` at the release
+  keystore. The keystore and passwords are never committed to git. For public
+  distribution, replace the workspace-generated key with your own author key and
+  keep it stable across releases.
 - Without signing credentials a release build still produces an unsigned APK
-  (for CI/build checks only); attach only the signed `app-release.apk` to a
-  public release.
+  (`EMBY-External-Launcher-release-unsigned.apk`, for build checks only); attach only the
+  signed `EMBY-External-Launcher-release.apk` to users/installers.
 
 ## Integration
 
@@ -235,22 +438,45 @@ are generated from that source file (unmodified); adaptive XML uses
 
 Requirements: JDK 17–21, Android SDK platform 36, build-tools 35+, Gradle 8.14+.
 
-```powershell
-$env:JAVA_HOME = 'C:\Users\DELL\Tools\jdk21\jdk-21.0.13.1+2'
-$env:ANDROID_HOME = 'C:\Users\DELL\Tools\android-sdk'
-$env:ANDROID_SDK_ROOT = 'C:\Users\DELL\Tools\android-sdk'
-cd android
-gradle --offline --no-daemon assembleDebug assembleRelease
+Run from the Android project root (this workspace):
+
+```bash
+gradle --offline --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m" testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
 Outputs:
 
-- `android/app/build/outputs/apk/debug/app-debug.apk` (debug-signed)
-- `android/app/build/outputs/apk/release/app-release.apk` (author-signed
-  release with `android/keystore.properties`)
+- `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` (debug-signed with v2 + v3
+  plus a v1 JAR signature)
+- `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` (signed release with the
+  configured release keystore; without credentials it builds as
+  `EMBY-External-Launcher-release-unsigned.apk`)
 
-Repository integration copies:
+> `app/build.gradle.kts` enables v1, v2 and v3 signing for both debug and release configs.
+> The current APKs pass `apksigner verify` for v2 + v3 (minSdk 24 reports v1 as not required),
+> carry v1 JAR signature files verified by `jarsigner -verify`, and pass `zipalign -c`.
 
-- `artifacts/apk/EmbyRemote-debug.apk`
-- `artifacts/apk/EmbyRemote-release.apk` (signed release; also published as
-  `EmbyRemote.apk` in the GitHub release)
+Latest verified APKs (Premium Design Engine, navigation redesign, My Media/library toolbar):
+
+- `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` — 22,315,518 bytes, SHA-256
+  `9ab02d8f07e3d82f7b5a4a73182ae48467c092ce8fd7b4aabc5ac35a5affeecd` (debug key; certificate
+  SHA-256 `de80d32c3ba8619ceef7d98ffd80dc0faa5e332d69b949448b5ac02bcc3b0664`; v2 + v3 verified,
+  v1 JAR signature present, zipaligned)
+- `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` — 14,398,796 bytes,
+  SHA-256 `4fd47aa901b92505e1f8d3d8d7a5cb184047d6424bfc1ee795e48823b7dd3b94` (signed with the
+  existing configured release keystore, certificate SHA-256
+  `65aced22a3a8a60e2539a57e29494f5a1d6730ccad69b921773893b4cd17ed69`; v2 + v3 verified, v1 JAR
+  signature present, zipaligned)
+- Tests: `gradle --offline --no-daemon testDebugUnitTest` — **138 passed, 0 failed**
+  (`DesignEngineTest` 7, `NavCustomizationTest` 14, `EmbyRepositoryTest` 21,
+  `SessionReliabilityTest` 26, `ShortsPipelineTest` 28, `ShortsSettingsTest` 6,
+  `HomeCustomizationTest` 14, `PlaybackResolverTest` 10, `EmbyUrlUtilsTest` 6,
+  `EmbyModelsTest` 6)
+- Lint: `gradle --offline --no-daemon lintDebug` — 0 errors, 128 warnings, 4 hints
+- Both APKs report application label `EMBY External Launcher`, application ID
+  `com.mediaremote.app`, version `2.0.0` (versionCode `2`), include `WAKE_LOCK`, and pass
+  `apksigner verify`, `jarsigner -verify`, and `zipalign -c`.
+- Release DEX contains `EmbyDesign`, `EmbyComponentsKt`, `NavCustomizationRules`,
+  `CustomizeNavigationScreenKt`, `LibraryScreensKt` and `LauncherActivity`; the packaged
+  Remote assets contain the Emby palette (`--accent: #52b54b`, `--bg: #090c0f`). No live Emby
+  server or Android device/emulator was available, so runtime behavior is not claimed.

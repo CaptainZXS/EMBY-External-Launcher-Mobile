@@ -1,22 +1,22 @@
-/* Media Remote — self-contained premium dark remote UI.
+/* EMBY External Launcher — self-contained premium dark remote UI.
    Optimized for Android WebView, 320px through tablets. No external assets/fonts. */
 
 :root {
-    --bg: #070a0f;
-    --bg-deep: #05070b;
-    --panel-top: rgba(20, 29, 38, 0.94);
-    --panel-bottom: rgba(11, 17, 24, 0.96);
+    --bg: #090c0f;
+    --bg-deep: #05070a;
+    --panel-top: rgba(22, 30, 38, 0.94);
+    --panel-bottom: rgba(9, 12, 15, 0.96);
     --line: rgba(255, 255, 255, 0.075);
     --line-strong: rgba(255, 255, 255, 0.12);
-    --text: #f1f6f3;
-    --muted: #84958f;
-    --muted-2: #64756f;
-    --accent: #63d67f;
-    --accent-bright: #8ce8a2;
-    --accent-deep: #35a658;
-    --accent-soft: rgba(99, 214, 127, 0.11);
+    --text: #f2f5f7;
+    --muted: #afbac5;
+    --muted-2: #7a8794;
+    --accent: #52b54b;
+    --accent-bright: #77d46f;
+    --accent-deep: #358a33;
+    --accent-soft: rgba(82, 181, 75, 0.13);
     --amber: #f2b45c;
-    --red: #ff7373;
+    --red: #ff6b6b;
     --mono: ui-monospace, "SFMono-Regular", "Roboto Mono", "Cascadia Mono", Consolas, monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     --pad: clamp(10px, 3.2vw, 16px);
@@ -51,7 +51,7 @@ body {
     background:
         radial-gradient(115% 68% at 50% -12%, #14251f 0%, rgba(11, 21, 20, 0.65) 34%, rgba(7, 10, 15, 0) 66%),
         radial-gradient(85% 50% at 100% 100%, rgba(34, 61, 48, 0.22) 0%, rgba(7, 10, 15, 0) 70%),
-        linear-gradient(180deg, #080c12 0%, var(--bg) 42%, var(--bg-deep) 100%);
+        linear-gradient(180deg, #0e1319 0%, var(--bg) 42%, var(--bg-deep) 100%);
     background-attachment: fixed;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -138,9 +138,9 @@ input:focus-visible {
     height: 34px;
     flex: none;
     color: var(--accent);
-    border: 1px solid rgba(99, 214, 127, 0.24);
+    border: 1px solid rgba(82, 181, 75, 0.24);
     border-radius: 11px;
-    background: linear-gradient(145deg, rgba(99, 214, 127, 0.2), rgba(99, 214, 127, 0.045));
+    background: linear-gradient(145deg, rgba(82, 181, 75, 0.2), rgba(82, 181, 75, 0.045));
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
 }
 
@@ -163,6 +163,8 @@ input:focus-visible {
     letter-spacing: -0.025em;
     line-height: 1.05;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .brand-copy span {
@@ -216,13 +218,13 @@ input:focus-visible {
 
 .status-pill[data-state="connected"] {
     color: #c9f0d4;
-    border-color: rgba(99, 214, 127, 0.25);
-    background: rgba(99, 214, 127, 0.085);
+    border-color: rgba(82, 181, 75, 0.25);
+    background: rgba(82, 181, 75, 0.085);
 }
 
 .status-pill[data-state="connected"] .status-dot {
     background: var(--accent);
-    box-shadow: 0 0 0 3px rgba(99, 214, 127, 0.14), 0 0 10px rgba(99, 214, 127, 0.5);
+    box-shadow: 0 0 0 3px rgba(82, 181, 75, 0.14), 0 0 10px rgba(82, 181, 75, 0.5);
 }
 
 .status-pill[data-state="connecting"] {
@@ -313,13 +315,13 @@ input:focus-visible {
 
 .target-bar[data-state="ready"] {
     color: #bfe5ca;
-    border-color: rgba(99, 214, 127, 0.11);
-    background: rgba(99, 214, 127, 0.045);
+    border-color: rgba(82, 181, 75, 0.11);
+    background: rgba(82, 181, 75, 0.045);
 }
 
 .target-bar[data-state="ready"] .target-dot {
     background: var(--accent);
-    box-shadow: 0 0 0 3px rgba(99, 214, 127, 0.13), 0 0 8px rgba(99, 214, 127, 0.38);
+    box-shadow: 0 0 0 3px rgba(82, 181, 75, 0.13), 0 0 8px rgba(82, 181, 75, 0.38);
 }
 
 .target-bar[data-state="warning"] {
@@ -471,11 +473,11 @@ input:focus-visible {
 .remote-btn:active,
 .remote-btn.is-pressed {
     transform: scale(0.955);
-    border-color: rgba(99, 214, 127, 0.38);
-    background: linear-gradient(180deg, rgba(99, 214, 127, 0.16), rgba(99, 214, 127, 0.06));
+    border-color: rgba(82, 181, 75, 0.38);
+    background: linear-gradient(180deg, rgba(82, 181, 75, 0.16), rgba(82, 181, 75, 0.06));
     box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, 0.07),
-        0 0 0 1px rgba(99, 214, 127, 0.06),
+        0 0 0 1px rgba(82, 181, 75, 0.06),
         0 4px 16px rgba(46, 154, 77, 0.12);
 }
 
@@ -554,7 +556,7 @@ input:focus-visible {
 .playback-panel {
     padding-bottom: 11px;
     background:
-        radial-gradient(90% 110% at 50% 0%, rgba(99, 214, 127, 0.075) 0%, rgba(99, 214, 127, 0) 60%),
+        radial-gradient(90% 110% at 50% 0%, rgba(82, 181, 75, 0.075) 0%, rgba(82, 181, 75, 0) 60%),
         linear-gradient(168deg, var(--panel-top) 0%, var(--panel-bottom) 100%);
 }
 
@@ -769,7 +771,7 @@ input:focus-visible {
     padding: 9px 14px;
     overflow: hidden;
     color: #d9f3e0;
-    border: 1px solid rgba(99, 214, 127, 0.28);
+    border: 1px solid rgba(82, 181, 75, 0.28);
     border-radius: 999px;
     background: rgba(15, 24, 21, 0.97);
     box-shadow: 0 14px 34px rgba(0, 0, 0, 0.44);
@@ -838,7 +840,7 @@ input:focus-visible {
     border-bottom: 0;
     border-radius: 24px 24px 0 0;
     background:
-        radial-gradient(100% 60% at 50% 0%, rgba(99, 214, 127, 0.055) 0%, rgba(99, 214, 127, 0) 70%),
+        radial-gradient(100% 60% at 50% 0%, rgba(82, 181, 75, 0.055) 0%, rgba(82, 181, 75, 0) 70%),
         linear-gradient(180deg, #151e27 0%, #0c1219 100%);
     box-shadow: 0 -22px 54px rgba(0, 0, 0, 0.48);
     transform: translateY(26px);
@@ -933,9 +935,9 @@ input:focus-visible {
 }
 
 .field input:focus {
-    border-color: rgba(99, 214, 127, 0.52);
+    border-color: rgba(82, 181, 75, 0.52);
     background: rgba(5, 9, 13, 0.92);
-    box-shadow: 0 0 0 3px rgba(99, 214, 127, 0.1);
+    box-shadow: 0 0 0 3px rgba(82, 181, 75, 0.1);
 }
 
 .field input:disabled {
@@ -974,7 +976,7 @@ input:focus-visible {
     padding: 1px 4px;
     color: #b4e6c1;
     border-radius: 4px;
-    background: rgba(99, 214, 127, 0.08);
+    background: rgba(82, 181, 75, 0.08);
     font-family: var(--mono);
     font-size: 10px;
 }
@@ -1011,8 +1013,8 @@ input:focus-visible {
 
 .test-result[data-state="ok"] {
     color: #c6ecd1;
-    border-color: rgba(99, 214, 127, 0.17);
-    background: rgba(99, 214, 127, 0.065);
+    border-color: rgba(82, 181, 75, 0.17);
+    background: rgba(82, 181, 75, 0.065);
 }
 
 .test-result[data-state="error"] {
@@ -1024,9 +1026,9 @@ input:focus-visible {
 .discovery-box {
     margin: 0 0 13px;
     padding: 11px 12px;
-    border: 1px solid rgba(99, 214, 127, 0.16);
+    border: 1px solid rgba(82, 181, 75, 0.16);
     border-radius: 14px;
-    background: rgba(99, 214, 127, 0.045);
+    background: rgba(82, 181, 75, 0.045);
 }
 
 .discovery-head {
@@ -1046,9 +1048,9 @@ input:focus-visible {
     height: 28px;
     padding: 0 10px;
     color: #c9e8d2;
-    border: 1px solid rgba(99, 214, 127, 0.24);
+    border: 1px solid rgba(82, 181, 75, 0.24);
     border-radius: 9px;
-    background: rgba(99, 214, 127, 0.08);
+    background: rgba(82, 181, 75, 0.08);
     font-family: inherit;
     font-size: 10.5px;
     font-weight: 700;
@@ -1161,7 +1163,7 @@ input:focus-visible {
 
 .btn-secondary:active {
     background: var(--accent-soft);
-    border-color: rgba(99, 214, 127, 0.32);
+    border-color: rgba(82, 181, 75, 0.32);
 }
 
 .sheet-foot {
@@ -1249,7 +1251,7 @@ input:focus-visible {
 
 .mouse-pill:active {
     transform: scale(0.95);
-    border-color: rgba(99, 214, 127, 0.4);
+    border-color: rgba(82, 181, 75, 0.4);
     background: var(--accent-soft);
     color: var(--accent-bright);
 }
@@ -1267,9 +1269,9 @@ body.touchpad-open {
     user-select: none;
     -webkit-user-select: none;
     background:
-        radial-gradient(90% 65% at 50% -8%, rgba(99, 214, 127, 0.13) 0%, rgba(7, 10, 15, 0) 62%),
+        radial-gradient(90% 65% at 50% -8%, rgba(82, 181, 75, 0.13) 0%, rgba(7, 10, 15, 0) 62%),
         radial-gradient(80% 60% at 100% 100%, rgba(63, 142, 255, 0.09) 0%, rgba(7, 10, 15, 0) 70%),
-        linear-gradient(180deg, #0b1118 0%, #070a0f 55%, #05070b 100%);
+        linear-gradient(180deg, #0b1118 0%, #090c0f 55%, #05070a 100%);
 }
 
 .touchpad-surface {
@@ -1297,9 +1299,9 @@ body.touchpad-open {
     width: 44px;
     height: 44px;
     margin: -22px 0 0 -22px;
-    border: 2px solid rgba(99, 214, 127, 0.82);
+    border: 2px solid rgba(82, 181, 75, 0.82);
     border-radius: 50%;
-    background: rgba(99, 214, 127, 0.16);
+    background: rgba(82, 181, 75, 0.16);
     pointer-events: none;
     animation: touchpad-ripple 0.42s ease-out forwards;
 }
@@ -1382,8 +1384,8 @@ body.touchpad-open {
 }
 
 .touchpad-exit:active {
-    background: rgba(99, 214, 127, 0.14);
-    border-color: rgba(99, 214, 127, 0.36);
+    background: rgba(82, 181, 75, 0.14);
+    border-color: rgba(82, 181, 75, 0.36);
 }
 
 .touchpad-drag-badge {
@@ -1394,7 +1396,7 @@ body.touchpad-open {
     transform: translateX(-50%);
     padding: 6px 12px;
     color: #d9f3e0;
-    border: 1px solid rgba(99, 214, 127, 0.28);
+    border: 1px solid rgba(82, 181, 75, 0.28);
     border-radius: 999px;
     background: rgba(15, 24, 21, 0.9);
     box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
@@ -1445,8 +1447,8 @@ body.touchpad-open {
 
 .touchpad-action:active {
     transform: scale(0.96);
-    border-color: rgba(99, 214, 127, 0.4);
-    background: rgba(99, 214, 127, 0.18);
+    border-color: rgba(82, 181, 75, 0.4);
+    background: rgba(82, 181, 75, 0.18);
     color: #c8f4d3;
 }
 
@@ -1592,7 +1594,7 @@ body.touchpad-open {
 .glass-icon-btn:active,
 .glass-pill-btn:active {
     transform: scale(0.96);
-    background: linear-gradient(145deg, rgba(99, 214, 127, 0.24), rgba(99, 214, 127, 0.10));
+    background: linear-gradient(145deg, rgba(82, 181, 75, 0.24), rgba(82, 181, 75, 0.10));
     border-color: rgba(140, 232, 162, 0.42);
 }
 
@@ -1632,7 +1634,7 @@ body.touchpad-open {
     flex: none;
     border-radius: 14px;
     border: 1px solid rgba(255, 255, 255, 0.18);
-    background: linear-gradient(145deg, rgba(99, 214, 127, 0.34), rgba(99, 214, 127, 0.12));
+    background: linear-gradient(145deg, rgba(82, 181, 75, 0.34), rgba(82, 181, 75, 0.12));
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
     color: #d9ffe3;
 }
@@ -1782,7 +1784,7 @@ body.touchpad-open {
 .library-chip.is-active {
     color: #eaffef;
     border-color: rgba(140, 232, 162, 0.5);
-    background: linear-gradient(145deg, rgba(99, 214, 127, 0.30), rgba(99, 214, 127, 0.12));
+    background: linear-gradient(145deg, rgba(82, 181, 75, 0.30), rgba(82, 181, 75, 0.12));
     box-shadow: 0 6px 16px rgba(26, 82, 45, 0.35);
 }
 
@@ -1828,7 +1830,7 @@ body.touchpad-open {
 
 .size-btn.is-active {
     color: #eaffef;
-    background: linear-gradient(145deg, rgba(99, 214, 127, 0.32), rgba(99, 214, 127, 0.13));
+    background: linear-gradient(145deg, rgba(82, 181, 75, 0.32), rgba(82, 181, 75, 0.13));
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
@@ -1870,7 +1872,7 @@ body.touchpad-open {
 }
 
 .library-crumb-link:active {
-    background: rgba(99, 214, 127, 0.14);
+    background: rgba(82, 181, 75, 0.14);
 }
 
 .library-crumb-current {
@@ -1934,7 +1936,7 @@ body.touchpad-open {
     flex: none;
     border-radius: 13px;
     border: 1px solid rgba(255, 255, 255, 0.16);
-    background: linear-gradient(145deg, rgba(99, 214, 127, 0.28), rgba(99, 214, 127, 0.08));
+    background: linear-gradient(145deg, rgba(82, 181, 75, 0.28), rgba(82, 181, 75, 0.08));
     color: #d9ffe3;
 }
 
@@ -2286,7 +2288,7 @@ body.touchpad-open {
 
 .player-option.is-selected {
     border-color: rgba(140, 232, 162, 0.44);
-    background: linear-gradient(145deg, rgba(99, 214, 127, 0.14), rgba(99, 214, 127, 0.04));
+    background: linear-gradient(145deg, rgba(82, 181, 75, 0.14), rgba(82, 181, 75, 0.04));
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
@@ -2343,7 +2345,7 @@ body.touchpad-open {
     padding: 2px 7px;
     border-radius: 999px;
     border: 1px solid rgba(140, 232, 162, 0.45);
-    background: rgba(99, 214, 127, 0.16);
+    background: rgba(82, 181, 75, 0.16);
     color: #d9ffe3;
     font-size: 9px;
     font-weight: 800;
@@ -2478,7 +2480,7 @@ body.touchpad-open {
     flex: none;
     border-radius: 50%;
     background: var(--accent);
-    box-shadow: 0 0 10px rgba(99, 214, 127, 0.6);
+    box-shadow: 0 0 10px rgba(82, 181, 75, 0.6);
 }
 
 .conn-status[data-state="searching"]::before {
@@ -2543,7 +2545,7 @@ body.touchpad-open {
     flex: none;
     border-radius: 12px;
     border: 1px solid rgba(255, 255, 255, 0.16);
-    background: linear-gradient(145deg, rgba(99, 214, 127, 0.28), rgba(99, 214, 127, 0.08));
+    background: linear-gradient(145deg, rgba(82, 181, 75, 0.28), rgba(82, 181, 75, 0.08));
     color: #d9ffe3;
 }
 
@@ -2633,7 +2635,7 @@ body.touchpad-open {
     padding: 9px 11px;
     border: 1px solid rgba(140, 232, 162, 0.32);
     border-radius: 14px;
-    background: linear-gradient(145deg, rgba(99, 214, 127, 0.14), rgba(99, 214, 127, 0.04));
+    background: linear-gradient(145deg, rgba(82, 181, 75, 0.14), rgba(82, 181, 75, 0.04));
 }
 
 .conn-server-chip-dot {
@@ -2642,7 +2644,7 @@ body.touchpad-open {
     flex: none;
     border-radius: 50%;
     background: var(--accent);
-    box-shadow: 0 0 10px rgba(99, 214, 127, 0.65);
+    box-shadow: 0 0 10px rgba(82, 181, 75, 0.65);
 }
 
 .conn-server-chip-copy {
@@ -2698,7 +2700,7 @@ body.touchpad-open {
     padding: 0 16px;
     border: 1px solid rgba(140, 232, 162, 0.5);
     border-radius: 14px;
-    background: linear-gradient(145deg, rgba(99, 214, 127, 0.34), rgba(99, 214, 127, 0.12));
+    background: linear-gradient(145deg, rgba(82, 181, 75, 0.34), rgba(82, 181, 75, 0.12));
     -webkit-backdrop-filter: blur(18px) saturate(150%);
     backdrop-filter: blur(18px) saturate(150%);
     box-shadow: 0 8px 20px rgba(21, 66, 38, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.24);
@@ -2719,7 +2721,7 @@ body.touchpad-open {
 .shuffle-btn:active {
     transform: scale(0.96);
     border-color: rgba(140, 232, 162, 0.75);
-    background: linear-gradient(145deg, rgba(99, 214, 127, 0.48), rgba(99, 214, 127, 0.2));
+    background: linear-gradient(145deg, rgba(82, 181, 75, 0.48), rgba(82, 181, 75, 0.2));
 }
 
 .shuffle-btn:disabled {
@@ -2732,7 +2734,7 @@ body.touchpad-open {
 :root {
     --glass-opacity: 0.55;
     --glass-opacity-percent: 55%;
-    --glass-rgb: 15, 22, 30;
+    --glass-rgb: 16, 22, 28;
     --glass-blur: 18px;
     --glass-saturate: 150%;
 }
@@ -2742,7 +2744,7 @@ body.touchpad-open {
     inset: 0;
     z-index: 0;
     overflow: hidden;
-    background: #05070b;
+    background: #05070a;
     pointer-events: none;
 }
 
@@ -2782,7 +2784,7 @@ body.touchpad-open {
 }
 
 body.live-bg-active {
-    background: #05070b;
+    background: #05070a;
 }
 
 /* Remote-control glass surfaces over the synchronized video background.
@@ -2804,7 +2806,7 @@ body.live-bg-active {
 
 .playback-panel {
     background:
-        radial-gradient(90% 110% at 50% 0%, rgba(99, 214, 127, 0.16) 0%, rgba(99, 214, 127, 0) 60%),
+        radial-gradient(90% 110% at 50% 0%, rgba(82, 181, 75, 0.16) 0%, rgba(82, 181, 75, 0) 60%),
         linear-gradient(168deg,
             rgba(18, 27, 36, var(--glass-opacity)) 0%,
             rgba(9, 14, 20, var(--glass-opacity)) 100%);
@@ -2837,8 +2839,8 @@ body.live-bg-active {
 .remote-btn.is-pressed {
     border-color: rgba(140, 232, 162, 0.6);
     background: linear-gradient(180deg,
-        rgba(99, 214, 127, calc(0.24 + var(--glass-opacity) * 0.28)),
-        rgba(99, 214, 127, calc(0.1 + var(--glass-opacity) * 0.14)));
+        rgba(82, 181, 75, calc(0.24 + var(--glass-opacity) * 0.28)),
+        rgba(82, 181, 75, calc(0.1 + var(--glass-opacity) * 0.14)));
 }
 
 .btn-label {
@@ -2860,10 +2862,10 @@ body.live-bg-active {
     border-color: rgba(255, 255, 255, 0.46);
     background:
         radial-gradient(120% 120% at 30% 16%,
-            rgba(175, 246, 192, calc(0.56 + var(--glass-opacity) * 0.41)) 0%,
-            rgba(119, 229, 146, calc(0.52 + var(--glass-opacity) * 0.42)) 30%,
-            rgba(73, 203, 109, calc(0.48 + var(--glass-opacity) * 0.43)) 66%,
-            rgba(47, 157, 80, calc(0.46 + var(--glass-opacity) * 0.43)) 100%);
+            rgba(119, 212, 111, calc(0.56 + var(--glass-opacity) * 0.41)) 0%,
+            rgba(92, 193, 84, calc(0.52 + var(--glass-opacity) * 0.42)) 30%,
+            rgba(53, 138, 51, calc(0.48 + var(--glass-opacity) * 0.43)) 66%,
+            rgba(38, 100, 38, calc(0.46 + var(--glass-opacity) * 0.43)) 100%);
     -webkit-backdrop-filter: blur(16px) saturate(155%);
     backdrop-filter: blur(16px) saturate(155%);
     box-shadow:
@@ -2911,8 +2913,8 @@ body.live-bg-active {
 
 .status-pill[data-state="connected"] {
     background: linear-gradient(145deg,
-        rgba(99, 214, 127, calc(var(--glass-opacity) * 0.52)),
-        rgba(99, 214, 127, calc(var(--glass-opacity) * 0.22)));
+        rgba(82, 181, 75, calc(var(--glass-opacity) * 0.52)),
+        rgba(82, 181, 75, calc(var(--glass-opacity) * 0.22)));
 }
 
 .mouse-pill {
@@ -2940,7 +2942,7 @@ body.live-bg-active {
 
 .touchpad-overlay {
     background:
-        radial-gradient(90% 65% at 50% -8%, rgba(99, 214, 127, 0.12) 0%, rgba(7, 10, 15, 0) 62%),
+        radial-gradient(90% 65% at 50% -8%, rgba(82, 181, 75, 0.12) 0%, rgba(7, 10, 15, 0) 62%),
         linear-gradient(180deg, rgba(8, 13, 19, 0.32) 0%, rgba(5, 8, 12, 0.46) 100%);
     -webkit-backdrop-filter: blur(3px) saturate(125%);
     backdrop-filter: blur(3px) saturate(125%);
@@ -2991,7 +2993,7 @@ body.live-bg-active {
 
 .settings-sheet {
     background:
-        radial-gradient(100% 60% at 50% 0%, rgba(99, 214, 127, 0.08) 0%, rgba(99, 214, 127, 0) 70%),
+        radial-gradient(100% 60% at 50% 0%, rgba(82, 181, 75, 0.08) 0%, rgba(82, 181, 75, 0) 70%),
         linear-gradient(180deg, rgba(18, 27, 36, 0.96) 0%, rgba(8, 13, 19, 0.97) 100%);
     -webkit-backdrop-filter: blur(24px) saturate(150%);
     backdrop-filter: blur(24px) saturate(150%);
@@ -3098,7 +3100,7 @@ body.live-bg-active {
     height: 7px;
     border-radius: 999px;
     border: 1px solid rgba(255, 255, 255, 0.12);
-    background: linear-gradient(90deg, rgba(99, 214, 127, 0.55), rgba(99, 214, 127, 0.16));
+    background: linear-gradient(90deg, rgba(82, 181, 75, 0.55), rgba(82, 181, 75, 0.16));
 }
 
 .settings-slider::-webkit-slider-thumb {
@@ -3109,14 +3111,14 @@ body.live-bg-active {
     margin-top: -8px;
     border-radius: 50%;
     border: 2px solid #eaffef;
-    background: linear-gradient(145deg, #8ce8a2, #35a658);
+    background: linear-gradient(145deg, #77d46f, #358a33);
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
 .settings-slider::-moz-range-track {
     height: 7px;
     border-radius: 999px;
-    background: rgba(99, 214, 127, 0.28);
+    background: rgba(82, 181, 75, 0.28);
 }
 
 .settings-slider::-moz-range-thumb {
@@ -3145,7 +3147,7 @@ body.live-bg-active {
 
 .settings-status[data-state="active"] {
     border-color: rgba(140, 232, 162, 0.4);
-    background: rgba(99, 214, 127, 0.12);
+    background: rgba(82, 181, 75, 0.12);
     color: #d9ffe4;
 }
 
@@ -3230,8 +3232,8 @@ body.live-bg-active {
     height: 100%;
     width: 0;
     border-radius: 999px;
-    background: linear-gradient(90deg, #35a658, #8ce8a2);
-    box-shadow: 0 0 12px rgba(99, 214, 127, 0.45);
+    background: linear-gradient(90deg, #358a33, #77d46f);
+    box-shadow: 0 0 12px rgba(82, 181, 75, 0.45);
     transition: width 0.25s ease;
 }
 
@@ -3242,7 +3244,7 @@ body.live-bg-active {
 
 .refresh-progress-track.is-complete .refresh-progress-fill {
     width: 100% !important;
-    background: linear-gradient(90deg, #35a658, #8ce8a2);
+    background: linear-gradient(90deg, #358a33, #77d46f);
 }
 
 .refresh-progress-track.is-error .refresh-progress-fill {
@@ -3321,7 +3323,7 @@ body.live-bg-active {
 .refresh-stages li[data-state="active"]::before {
     border-color: var(--accent-bright);
     background: var(--accent);
-    box-shadow: 0 0 10px rgba(99, 214, 127, 0.65);
+    box-shadow: 0 0 10px rgba(82, 181, 75, 0.65);
     animation: pulse-dot 1s ease-in-out infinite;
 }
 
@@ -3350,11 +3352,33 @@ body.live-bg-active {
 
 .settings-status[data-state="success"] {
     border-color: rgba(140, 232, 162, 0.42);
-    background: rgba(99, 214, 127, 0.12);
+    background: rgba(82, 181, 75, 0.12);
     color: #d9ffe4;
 }
 
 .settings-connection-btn.is-loading,
 .settings-connection-btn:disabled {
     opacity: 0.62;
+}
+
+/* Remote-only mode (launched from the EMBY External Launcher) */
+.remote-pin-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 106px;
+    gap: 10px;
+    align-items: end;
+}
+
+.remote-pin-grid .field {
+    margin-bottom: 0;
+}
+
+body.remote-only .library-entry,
+body.remote-only #libraryView,
+body.remote-only #playerSettingsBtn {
+    display: none !important;
+}
+
+body.remote-only .brand-copy span {
+    color: var(--accent);
 }

@@ -1,4 +1,4 @@
-/* Media Remote — Emby library refresh controller.
+/* EMBY External Launcher — Emby library refresh controller.
  *
  * Triggers the official Emby Server library scan (POST /Library/Refresh),
  * monitors the real "Scan media library" scheduled task (Key RefreshLibrary)

@@ -195,6 +195,8 @@ class PlayerActivity : Activity(), Player.Listener {
     private var lastReportedPositionMs = 0L
     private var isPrepared = false
     private var isBuffering = false
+    private var preferTranscode = false
+    private var autoPlayNext = true
     private var isSeeking = false
     private var controlsVisible = true
     private var isImmersive = true
@@ -231,6 +233,9 @@ class PlayerActivity : Activity(), Player.Listener {
             return
         }
         session = loaded
+        val appPrefs = (application as? EmbyLauncherApp)?.container?.preferences
+        preferTranscode = appPrefs?.preferTranscode ?: false
+        autoPlayNext = appPrefs?.autoPlayNext ?: true
         authClient = EmbyAuthClient(applicationContext, deviceName())
         setContentView(R.layout.activity_player)
         bindViews()
@@ -291,11 +296,16 @@ class PlayerActivity : Activity(), Player.Listener {
         trackSelector = DefaultTrackSelector(this)
         val headers = mapOf(
             "X-Emby-Token" to session.accessToken,
+            "X-Emby-Client" to "EMBY External Launcher Android",
+            "X-Emby-Client-Version" to "2.0.0",
+            "X-Emby-Device-Name" to deviceName(),
+            "X-Emby-Device-Id" to authClient.deviceId,
             "Accept" to "*/*",
-            "User-Agent" to "Emby External Launcher/1.0.0 (Android Media3)"
+            "User-Agent" to "EMBY External Launcher Android/2.0.0 (Media3)"
         )
         val httpFactory = DefaultHttpDataSource.Factory()
             .setDefaultRequestProperties(headers)
+            .setUserAgent("EMBY External Launcher Android/2.0.0 (Media3)")
             .setConnectTimeoutMs(9_000)
             .setReadTimeoutMs(18_000)
             .setAllowCrossProtocolRedirects(true)
@@ -567,62 +577,29 @@ class PlayerActivity : Activity(), Player.Listener {
         return Pair(sessionId, sources.ifEmpty { details.mediaSources })
     }
 
-    private fun buildPlaybackInfoBody(): JSONObject {
-        val directProfiles = JSONArray()
-        directProfiles.put(JSONObject()
-            .put("Container", "mp4,mkv,mov,m4v,webm,ts,m2ts,avi,flv,wmv,3gp,mpg,mpeg")
-            .put("Type", "Video")
-            .put("VideoCodec", "h264,hevc,vp8,vp9,av1,mpeg4,msmpeg4v3,vc1")
-            .put("AudioCodec", "aac,mp3,ac3,eac3,flac,opus,vorbis,pcm_s16le,pcm_s24le,pcm_s32le"))
-        val transcodeProfiles = JSONArray()
-        transcodeProfiles.put(JSONObject()
-            .put("Container", "ts")
-            .put("Type", "Video")
-            .put("VideoCodec", "h264")
-            .put("AudioCodec", "aac")
-            .put("Protocol", "hls")
-            .put("Context", "Streaming")
-            .put("MaxAudioChannels", "2")
-            .put("MinSegments", "1")
-            .put("BreakOnNonKeyFrames", true))
-        val subtitleProfiles = JSONArray()
-        for (format in listOf("srt", "subrip", "vtt", "webvtt", "ass", "ssa", "ttml")) {
-            subtitleProfiles.put(JSONObject().put("Format", format).put("Method", "External"))
-            subtitleProfiles.put(JSONObject().put("Format", format).put("Method", "Embed"))
-        }
-        return JSONObject()
-            .put("UserId", session.userId)
-            .put("MaxStreamingBitrate", 120_000_000)
-            .put("EnableDirectPlay", true)
-            .put("EnableDirectStream", true)
-            .put("EnableTranscoding", true)
-            .put("AllowVideoStreamCopy", true)
-            .put("AllowAudioStreamCopy", true)
-            .put("AutoOpenLiveStream", true)
-            .put("DeviceProfile", JSONObject()
-                .put("Name", "Emby External Launcher Android")
-                .put("MaxStreamingBitrate", 120_000_000)
-                .put("DirectPlayProfiles", directProfiles)
-                .put("TranscodingProfiles", transcodeProfiles)
-                .put("SubtitleProfiles", subtitleProfiles)
-                .put("CodecProfiles", JSONArray())
-                .put("ContainerProfiles", JSONArray())
-                .put("ResponseProfiles", JSONArray()))
-    }
+    private fun buildPlaybackInfoBody(): JSONObject = PlaybackResolver.buildPlaybackInfoBody(
+        userId = session.userId,
+        maxStreamingBitrate = 120_000_000,
+        preferTranscode = preferTranscode
+    )
 
     private fun resolvePlayback(details: EmbyItemDetails, source: EmbySource): ResolvedPlayback? {
         val base = session.serverUrl.trimEnd('/')
         val sourceId = source.id.ifBlank { details.mediaSources.firstOrNull()?.id.orEmpty() }
-        val container = source.container.ifBlank { "mp4" }.trim('.')
+        val container = source.container.ifBlank { if (details.type.equals("Audio", true)) "mp3" else "mp4" }.trim('.')
+        val isAudio = details.type.equals("Audio", true)
+        val streamRoot = if (isAudio) "Audio" else "Videos"
         val direct = source.directStreamUrl.ifBlank {
             if (source.supportsDirectPlay || source.supportsDirectStream) {
-                "/Videos/${encode(details.id)}/stream.$container?Static=true&MediaSourceId=${encode(sourceId)}" +
+                "/$streamRoot/${encode(details.id)}/stream.$container?Static=true&MediaSourceId=${encode(sourceId)}" +
                     "&DeviceId=${encode(authClient.deviceId)}"
             } else ""
         }
         val transcode = source.transcodingUrl
-        val useDirect = direct.isNotBlank() && (source.supportsDirectPlay || source.supportsDirectStream)
-        val useTranscode = !useDirect && transcode.isNotBlank()
+        val canDirect = direct.isNotBlank() && (source.supportsDirectPlay || source.supportsDirectStream)
+        val canTranscode = transcode.isNotBlank() && source.supportsTranscoding
+        val useTranscode = canTranscode && (preferTranscode || !canDirect)
+        val useDirect = canDirect && !useTranscode
         if (!useDirect && !useTranscode) return null
         val rawUrl = if (useDirect) direct else transcode
         val absolute = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) {
@@ -630,20 +607,18 @@ class PlayerActivity : Activity(), Player.Listener {
         } else {
             base + "/" + rawUrl.trimStart('/')
         }
-        val withToken = ensureApiKey(absolute)
-        val lower = withToken.lowercase(Locale.US)
-        val mime = when {
-            lower.contains(".m3u8") -> MimeTypes.APPLICATION_M3U8
-            else -> null
-        }
+        // The ExoPlayer HTTP data source attaches X-Emby-Token to every
+        // request (including HLS segments and side-loaded subtitles), so no
+        // token is ever placed in a URL.
+        val cleanUrl = PlaybackResolver.stripTokenQueryParams(absolute)
         val method = when {
-            useDirect && source.supportsDirectPlay -> "DirectPlay"
-            useDirect -> "DirectStream"
-            else -> "Transcode"
+            useTranscode -> "Transcode"
+            source.supportsDirectPlay -> "DirectPlay"
+            else -> "DirectStream"
         }
         return ResolvedPlayback(
-            url = withToken,
-            mimeType = mime,
+            url = cleanUrl,
+            mimeType = PlaybackResolver.mimeTypeForUrl(cleanUrl, isAudio),
             mediaSourceId = sourceId,
             playMethod = method,
             isTranscode = useTranscode,
@@ -651,11 +626,7 @@ class PlayerActivity : Activity(), Player.Listener {
         )
     }
 
-    private fun ensureApiKey(url: String): String {
-        if (url.contains("api_key=", ignoreCase = true) || url.contains("X-Emby-Token", ignoreCase = true)) return url
-        val separator = if (url.contains("?")) "&" else "?"
-        return url + separator + "api_key=" + encode(session.accessToken)
-    }
+    private fun sanitizeMediaUrl(url: String): String = PlaybackResolver.stripTokenQueryParams(url)
 
     private fun buildSubtitleConfigurations(details: EmbyItemDetails, source: EmbySource): List<MediaItem.SubtitleConfiguration> {
         val result = mutableListOf<MediaItem.SubtitleConfiguration>()
@@ -678,7 +649,7 @@ class PlayerActivity : Activity(), Player.Listener {
             if (!rawUrl.startsWith("http://", true) && !rawUrl.startsWith("https://", true)) {
                 rawUrl = base + "/" + rawUrl.trimStart('/')
             }
-            rawUrl = ensureApiKey(rawUrl)
+            rawUrl = sanitizeMediaUrl(rawUrl)
             val builder = MediaItem.SubtitleConfiguration.Builder(Uri.parse(rawUrl))
                 .setMimeType(mime)
                 .setId("emby-sub-${stream.index}")
@@ -723,7 +694,7 @@ class PlayerActivity : Activity(), Player.Listener {
             connection.setRequestProperty("X-Emby-Token", session.accessToken)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Accept-Encoding", "identity")
-            connection.setRequestProperty("User-Agent", "Emby External Launcher/1.0.0 (Android Media3)")
+            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.0 (Media3)")
             if (method == "POST") {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -735,6 +706,9 @@ class PlayerActivity : Activity(), Player.Listener {
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.use { readLimited(it, 4 * 1024 * 1024) } ?: ""
             if (status !in 200..299) {
+                if (status == 401 || status == 403) {
+                    throw IllegalStateException("Your Emby session expired or was rejected. Sign in again from the launcher, then retry playback.")
+                }
                 val message = try {
                     JSONObject(text).optString("Message").ifBlank { "HTTP $status" }
                 } catch (_: Exception) { "HTTP $status" }
@@ -759,7 +733,7 @@ class PlayerActivity : Activity(), Player.Listener {
             connection.setRequestProperty("X-Emby-Token", session.accessToken)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setRequestProperty("User-Agent", "Emby External Launcher/1.0.0 (Android Media3)")
+            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.0 (Media3)")
             val bytes = body.toString().toByteArray(Charsets.UTF_8)
             connection.setFixedLengthStreamingMode(bytes.size)
             connection.outputStream.use { it.write(bytes) }
@@ -853,7 +827,7 @@ class PlayerActivity : Activity(), Player.Listener {
                 lastKnownPositionMs = player.duration.coerceAtLeast(0L)
                 reportPlaybackStopped(lastKnownPositionMs)
                 showControls()
-                if (hasAdjacent(1)) {
+                if (autoPlayNext && hasAdjacent(1)) {
                     playAdjacent(1)
                 } else {
                     updatePlayPauseIcon()
@@ -1373,13 +1347,13 @@ class PlayerActivity : Activity(), Player.Listener {
         }
         val label = TextView(this).apply {
             text = "Subtitle sync"
-            setTextColor(Color.parseColor("#C9DAD4"))
+            setTextColor(Color.parseColor("#AFBAC5"))
             textSize = 11f
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val minus = TextView(this).apply {
             text = "−100ms"
-            setTextColor(Color.parseColor("#EAFFEF"))
+            setTextColor(Color.parseColor("#F2F5F7"))
             textSize = 11f
             setPadding(dp(10), dp(8), dp(10), dp(8))
             setBackgroundResource(R.drawable.bg_glass_button)
@@ -1387,7 +1361,7 @@ class PlayerActivity : Activity(), Player.Listener {
         }
         val value = TextView(this).apply {
             text = formatSubtitleOffset()
-            setTextColor(Color.parseColor("#8CE8A2"))
+            setTextColor(Color.parseColor("#77D46F"))
             textSize = 11f
             gravity = Gravity.CENTER
             minWidth = dp(64)
@@ -1395,7 +1369,7 @@ class PlayerActivity : Activity(), Player.Listener {
         subtitleOffsetValueView = value
         val plus = TextView(this).apply {
             text = "+100ms"
-            setTextColor(Color.parseColor("#EAFFEF"))
+            setTextColor(Color.parseColor("#F2F5F7"))
             textSize = 11f
             setPadding(dp(10), dp(8), dp(10), dp(8))
             setBackgroundResource(R.drawable.bg_glass_button)
@@ -1499,7 +1473,7 @@ class PlayerActivity : Activity(), Player.Listener {
             val item = TextView(this).apply {
                 text = entry.first
                 textSize = 13f
-                setTextColor(if (entry.second) Color.parseColor("#8CE8A2") else Color.parseColor("#F1F6F3"))
+                setTextColor(if (entry.second) Color.parseColor("#77D46F") else Color.parseColor("#F2F5F7"))
                 setPadding(dp(12), dp(11), dp(12), dp(11))
                 setBackgroundResource(R.drawable.bg_glass_button)
                 layoutParams = LinearLayout.LayoutParams(

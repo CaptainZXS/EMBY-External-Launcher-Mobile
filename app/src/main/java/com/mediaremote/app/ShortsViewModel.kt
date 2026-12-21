@@ -1,0 +1,363 @@
+package com.mediaremote.app
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/** One-shot UI events emitted by the Shorts feed. */
+sealed interface ShortsUiEvent {
+    /** The active Short ended and the feed should move to the next Short. */
+    data object AdvanceToNext : ShortsUiEvent
+}
+
+/** Observable UI state of the Shorts feed. */
+data class ShortsUiState(
+    val loaded: Boolean = false,
+    val items: List<ShortsIndexEntry> = emptyList(),
+    /** Item at the current feed page; null with non-empty items means end page. */
+    val anchorItemId: String? = null,
+    val scanning: Boolean = false,
+    val scanStatus: ShortsScanStatus = ShortsScanStatus.NEVER,
+    val scanError: String = "",
+    val scanProgress: ShortsScanProgress = ShortsScanProgress(),
+    val lastSuccessfulScanAt: Long = 0L,
+    val detectedCount: Int = 0,
+    val autoDetect: Boolean = true,
+    val maxDurationSeconds: Int = ShortsClassifier.DEFAULT_MAX_DURATION_SECONDS,
+    val aspectRatioThreshold: Double = ShortsClassifier.DEFAULT_ASPECT_RATIO_THRESHOLD,
+    val feedOrder: ShortsFeedOrder = ShortsFeedOrder.RECENTLY_ADDED,
+    val player: ShortsPlayerState = ShortsPlayerState()
+)
+
+/**
+ * ViewModel for the full-screen Shorts feed.
+ *
+ * Responsibilities are deliberately separated from the detection pipeline and
+ * the player controller:
+ *  - maps the persisted index into a periodically refreshed, sorted feed;
+ *  - keeps the user's feed position across index updates/interruptions;
+ *  - schedules loading only after a page settles (debounced), stops the
+ *    previous Short immediately on page change, and prefetches the next one;
+ *  - forwards lifecycle and user controls to the Media3 controller.
+ */
+class ShortsViewModel(private val container: AppContainer) : ViewModel() {
+    private val embyRepository = container.repository
+    private val shortsRepository = container.shortsRepository
+    private val preferences = container.preferences
+    private val appContext = container.applicationContext
+
+    private val _state = MutableStateFlow(
+        ShortsUiState(autoDetect = preferences.shortsSettings.value.autoDetect)
+    )
+    val state: StateFlow<ShortsUiState> = _state.asStateFlow()
+
+    private val _events = MutableSharedFlow<ShortsUiEvent>(extraBufferCapacity = 1)
+    val events: SharedFlow<ShortsUiEvent> = _events.asSharedFlow()
+
+    private var controller: ShortsPlaybackController? = null
+    private var playerStateJob: Job? = null
+    private var pendingLoadJob: Job? = null
+    private var prefetchJob: Job? = null
+
+    private var screenEntered = false
+    private var currentPageItemId: String? = null
+    private var lastPageIndex = 0
+    private var userSelectedPage = false
+    private var onEndPage = false
+    private var anchorInitialized = false
+    private var feedOrder: ShortsFeedOrder = ShortsFeedOrder.RECENTLY_ADDED
+
+    init {
+        viewModelScope.launch { shortsRepository.prepareForActiveSession() }
+        viewModelScope.launch {
+            shortsRepository.state.collect { repoState -> applyRepositoryState(repoState) }
+        }
+        viewModelScope.launch {
+            preferences.shortsSettings.collect { settings ->
+                _state.update {
+                    it.copy(
+                        autoDetect = settings.autoDetect,
+                        maxDurationSeconds = settings.maxDurationSeconds,
+                        aspectRatioThreshold = settings.aspectRatioThreshold
+                    )
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ screen lifecycle
+
+    fun onScreenEntered() {
+        screenEntered = true
+        val session = embyRepository.activeSessionOrNull() ?: return
+        ensureController(session)
+        val ctrl = controller ?: return
+        playerStateJob?.cancel()
+        playerStateJob = viewModelScope.launch {
+            ctrl.state.collect { playerState ->
+                _state.update { it.copy(player = playerState) }
+            }
+        }
+        ctrl.ensurePlayer()
+        _state.update { it.copy(player = ctrl.state.value) }
+        // If the feed was already loaded and this is a re-entry, resume the
+        // current Short. Normal first entry is driven by the pager settling.
+        currentPageItemId?.let { itemId ->
+            if (ctrl.state.value.activeItemId != itemId) scheduleLoad(itemId)
+        }
+    }
+
+    fun onScreenLeft() {
+        screenEntered = false
+        pendingLoadJob?.cancel()
+        prefetchJob?.cancel()
+        pendingLoadJob = null
+        prefetchJob = null
+        controller?.release()
+        _state.update { it.copy(player = controller?.state?.value ?: ShortsPlayerState()) }
+    }
+
+    fun onHostPaused() {
+        controller?.pauseForHost()
+    }
+
+    fun onHostResumed() {
+        controller?.resumeAfterHost()
+        if (!screenEntered) return
+        val player = controller?.state?.value ?: return
+        // If playback reached the end while the host was backgrounded, finish
+        // that transition now instead of leaving the feed on a finished item.
+        val endedItemId = player.activeItemId ?: return
+        if (!player.ended || player.error != null) return
+        if (_state.value.items.size <= 1) {
+            controller?.restartCurrent()
+        } else {
+            handlePlaybackEnded(endedItemId)
+        }
+    }
+
+    // ------------------------------------------------------------------ pager callbacks
+
+    /**
+     * Called whenever the pager's current page changes (including mid-swipe).
+     * Stops the previous Short immediately so audio never overlaps and rapid
+     * swiping does not create playback sessions.
+     */
+    fun onPageChanged(index: Int, itemId: String?) {
+        userSelectedPage = true
+        lastPageIndex = index.coerceAtLeast(0)
+        currentPageItemId = itemId
+        onEndPage = itemId == null && _state.value.items.isNotEmpty()
+        if (itemId != null) preferences.shortsLastItemId = itemId
+        _state.update { it.copy(anchorItemId = itemId) }
+
+        val activeId = controller?.state?.value?.activeItemId
+        val pageChangedAway = itemId == null || (activeId != null && activeId != itemId)
+        if (pageChangedAway) {
+            cancelPendingLoads()
+            controller?.stopForPageSwitch()
+        } else if (activeId == null) {
+            // Swiping through pages before the settled load starts.
+            cancelPendingLoads()
+        }
+    }
+
+    /**
+     * Called when the pager finishes scrolling onto [index]. Loading is
+     * debounced briefly so quick successive swipes never start extra sessions.
+     */
+    fun onPageSettled(index: Int, itemId: String?) {
+        userSelectedPage = true
+        lastPageIndex = index.coerceAtLeast(0)
+        currentPageItemId = itemId
+        onEndPage = itemId == null && _state.value.items.isNotEmpty()
+        if (itemId != null) preferences.shortsLastItemId = itemId
+        _state.update { it.copy(anchorItemId = itemId) }
+        cancelPendingLoads()
+        if (!screenEntered) return
+        if (itemId == null) {
+            controller?.stopForPageSwitch()
+            return
+        }
+        scheduleLoad(itemId)
+    }
+
+    // ------------------------------------------------------------------ controls
+
+    fun togglePlayPause() {
+        controller?.togglePlayPause()
+    }
+
+    fun toggleMute() {
+        controller?.toggleMute()
+    }
+
+    fun retry() {
+        controller?.retry()
+    }
+
+    /** Manual full reclassification from the empty state or end page. */
+    fun rescan() {
+        shortsRepository.requestFullRescan()
+    }
+
+    fun setFeedOrder(order: ShortsFeedOrder) {
+        if (feedOrder == order) return
+        feedOrder = order
+        val sorted = ShortsFeedSorter.sort(_state.value.items, order)
+        _state.update { it.copy(feedOrder = order, items = sorted, anchorItemId = currentPageItemId) }
+    }
+
+    fun playerForView() = controller?.currentPlayer()
+
+    fun currentPositionMs(): Long = controller?.currentPositionMs() ?: 0L
+
+    fun durationMs(): Long = controller?.durationMs() ?: 0L
+
+    // ------------------------------------------------------------------ internals
+
+    private fun ensureController(session: EmbySession) {
+        if (controller != null) return
+        val ctrl = ShortsPlaybackController(
+            context = appContext,
+            repository = embyRepository,
+            preferences = preferences,
+            session = session,
+            deviceId = container.deviceId,
+            deviceName = container.deviceName,
+            scope = viewModelScope
+        )
+        ctrl.onPlaybackEnded = { itemId -> handlePlaybackEnded(itemId) }
+        controller = ctrl
+        _state.update { it.copy(player = ctrl.state.value) }
+    }
+
+    private fun handlePlaybackEnded(itemId: String): Boolean {
+        val items = _state.value.items
+        if (items.size <= 1) return false // loop the single Short in the same session
+        val index = items.indexOfFirst { it.item.id == itemId }
+        if (index < 0) return true
+        _events.tryEmit(ShortsUiEvent.AdvanceToNext)
+        return true
+    }
+
+    private fun scheduleLoad(itemId: String) {
+        pendingLoadJob?.cancel()
+        prefetchJob?.cancel()
+        pendingLoadJob = viewModelScope.launch {
+            delay(LOAD_SETTLE_DEBOUNCE_MS)
+            if (!screenEntered || currentPageItemId != itemId) return@launch
+            val entry = _state.value.items.firstOrNull { it.item.id == itemId } ?: return@launch
+            val ctrl = controller ?: return@launch
+            // Already active for this item (loading, playing, paused or showing
+            // an error with Retry): never restart it implicitly.
+            if (ctrl.state.value.activeItemId == itemId) return@launch
+            ctrl.load(entry)
+            schedulePrefetchNext(itemId)
+        }
+    }
+
+    private fun schedulePrefetchNext(itemId: String) {
+        prefetchJob?.cancel()
+        val items = _state.value.items
+        if (items.size <= 1) return
+        val index = items.indexOfFirst { it.item.id == itemId }
+        if (index < 0) return
+        val nextIndex = if (index + 1 < items.size) index + 1 else 0
+        val nextId = items[nextIndex].item.id
+        prefetchJob = viewModelScope.launch {
+            delay(PREFETCH_DELAY_MS)
+            if (!screenEntered || currentPageItemId != itemId) return@launch
+            controller?.prefetch(nextId)
+        }
+    }
+
+    private fun cancelPendingLoads() {
+        pendingLoadJob?.cancel()
+        pendingLoadJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
+    }
+
+    private fun applyRepositoryState(repoState: ShortsRepositoryState) {
+        val sorted = ShortsFeedSorter.sort(repoState.shorts, feedOrder)
+        if (sorted.isEmpty()) {
+            if (controller?.state?.value?.activeItemId != null) {
+                cancelPendingLoads()
+                controller?.stopForPageSwitch()
+            }
+            currentPageItemId = null
+            lastPageIndex = 0
+            anchorInitialized = false
+            userSelectedPage = false
+            onEndPage = false
+        } else {
+            val currentStillPresent = currentPageItemId != null &&
+                sorted.any { it.item.id == currentPageItemId }
+            when {
+                !anchorInitialized -> {
+                    val savedIndex = sorted.indexOfFirst {
+                        it.item.id == preferences.shortsLastItemId
+                    }
+                    val initial = savedIndex.takeIf { it >= 0 } ?: 0
+                    currentPageItemId = sorted[initial].item.id
+                    lastPageIndex = initial
+                    anchorInitialized = true
+                    userSelectedPage = false
+                    onEndPage = false
+                }
+                currentPageItemId == null && !onEndPage -> {
+                    val savedIndex = sorted.indexOfFirst {
+                        it.item.id == preferences.shortsLastItemId
+                    }
+                    val initial = savedIndex.takeIf { it >= 0 } ?: 0
+                    currentPageItemId = sorted[initial].item.id
+                    lastPageIndex = initial
+                }
+                currentPageItemId != null && !currentStillPresent -> {
+                    val fallback = lastPageIndex.coerceIn(0, sorted.lastIndex)
+                    currentPageItemId = sorted[fallback].item.id
+                    lastPageIndex = fallback
+                    onEndPage = false
+                }
+            }
+        }
+        _state.update { current ->
+            current.copy(
+                loaded = repoState.loaded,
+                items = sorted,
+                anchorItemId = currentPageItemId,
+                scanning = repoState.scanning,
+                scanStatus = repoState.scanStatus,
+                scanError = repoState.scanError,
+                scanProgress = repoState.progress,
+                lastSuccessfulScanAt = repoState.lastSuccessfulScanAt,
+                detectedCount = sorted.size,
+                player = controller?.state?.value ?: current.player
+            )
+        }
+    }
+
+    override fun onCleared() {
+        pendingLoadJob?.cancel()
+        prefetchJob?.cancel()
+        playerStateJob?.cancel()
+        controller?.release()
+        controller = null
+        super.onCleared()
+    }
+
+    companion object {
+        private const val LOAD_SETTLE_DEBOUNCE_MS = 140L
+        private const val PREFETCH_DELAY_MS = 450L
+    }
+}

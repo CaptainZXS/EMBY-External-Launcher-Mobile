@@ -1,4 +1,4 @@
-/* Media Remote — synchronized live video background + glass appearance logic.
+/* EMBY External Launcher — synchronized live video background + glass appearance logic.
  *
  * The desktop receiver exposes a low-resolution snapshot endpoint
  * (GET /api/live/frame) that captures frames from the real playback timeline.

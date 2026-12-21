@@ -3,9 +3,9 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-    <meta name="theme-color" content="#070a0f">
+    <meta name="theme-color" content="#090c0f">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws: http: https:; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
-    <title>Media Remote</title>
+    <title>EMBY External Launcher</title>
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -14,7 +14,7 @@
     <symbol id="i-logo" viewBox="0 0 24 24">
         <rect x="7" y="2.4" width="10" height="19.2" rx="4" fill="none" stroke="currentColor" stroke-width="1.6"/>
         <circle cx="12" cy="8.3" r="2.5" fill="currentColor"/>
-        <path d="M11.1,6.9 L13.6,8.3 L11.1,9.7 Z" fill="#07110c"/>
+        <path d="M11.1,6.9 L13.6,8.3 L11.1,9.7 Z" fill="#05130a"/>
         <circle cx="12" cy="14.2" r="1" fill="currentColor"/>
         <circle cx="12" cy="17.2" r="1" fill="currentColor" opacity=".55"/>
         <circle cx="12" cy="20.2" r="1" fill="currentColor" opacity=".3"/>
@@ -210,6 +210,13 @@
             </div>
             <button id="openConnectionSettingsBtn" class="btn btn-secondary settings-connection-btn" type="button">Connection &amp; Emby account</button>
         </section>
+        <section id="remoteOnlyLauncherSection" class="settings-section" hidden>
+            <div class="settings-section-head">
+                <h3>Launcher</h3>
+                <p>Remote Control is independent of your Emby account. Return to the EMBY External Launcher home screen at any time.</p>
+            </div>
+            <button id="exitRemoteBtn" class="btn btn-secondary settings-connection-btn" type="button">Back to Launcher</button>
+        </section>
     </section>
 </div>
 
@@ -220,8 +227,8 @@
                 <svg class="icon"><use href="#i-logo"></use></svg>
             </div>
             <div class="brand-copy">
-                <h1>Media Remote</h1>
-                <span>Emby control</span>
+                <h1 id="brandTitle">EMBY External Launcher</h1>
+                <span id="brandSubtitle">PC Remote Control</span>
             </div>
         </div>
         <div class="header-actions">
@@ -513,6 +520,35 @@
             </button>
         </header>
 
+        <section id="connRemotePin" class="conn-step" data-step="remote" hidden>
+            <div id="remoteDiscoveryStatus" class="conn-status" data-state="searching" role="status">Searching for PCs running EMBY External Launcher on your network…</div>
+            <div id="remoteReceiverList" class="conn-server-list" role="list" aria-label="Discovered EMBY External Launcher receivers"></div>
+            <div class="remote-pin-grid">
+                <label class="field">
+                    <span>PC address</span>
+                    <input id="remoteHostInput" name="receiverHost" type="text" inputmode="url"
+                           placeholder="192.168.0.110" autocapitalize="off" autocorrect="off"
+                           spellcheck="false" maxlength="200" aria-label="PC address">
+                </label>
+                <label class="field">
+                    <span>Port</span>
+                    <input id="remotePortInput" name="receiverPort" type="number" inputmode="numeric"
+                           value="8765" min="1" max="65535" step="1" aria-label="Receiver port">
+                </label>
+            </div>
+            <label class="field">
+                <span>Pairing PIN</span>
+                <input id="remotePinInput" name="receiverPin" type="password" inputmode="numeric"
+                       placeholder="PIN shown in the desktop launcher" maxlength="64"
+                       autocomplete="off" aria-label="Pairing PIN">
+            </label>
+            <div id="remotePinError" class="conn-error" role="alert" hidden></div>
+            <div class="conn-actions conn-actions-centered">
+                <button id="remoteRescanBtn" class="btn btn-secondary" type="button">Scan again</button>
+                <button id="remoteConnectBtn" class="btn btn-primary" type="button">Connect</button>
+            </div>
+        </section>
+
         <section id="connStep1" class="conn-step" data-step="1">
             <div id="embyDiscoveryStatus" class="conn-status" data-state="searching" role="status">Searching for Emby servers on your network…</div>
             <div id="embyServerList" class="conn-server-list" role="list" aria-label="Discovered Emby servers"></div>
@@ -593,7 +629,7 @@
 </div>
 
 <noscript>
-    <div class="noscript">JavaScript is required to use the Media Remote interface.</div>
+    <div class="noscript">JavaScript is required to use the EMBY External Launcher interface.</div>
 </noscript>
 
 <script src="library.js" defer></script>

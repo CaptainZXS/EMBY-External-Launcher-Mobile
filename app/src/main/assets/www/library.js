@@ -1,4 +1,4 @@
-/* Media Remote — Emby library browsing, session, artwork and grid logic.
+/* EMBY External Launcher — Emby library browsing, session, artwork and grid logic.
  *
  * Pure, dependency-free module shared by the Android WebView UI and the
  * code-level Node tests. It contains no network primitives of its own: all

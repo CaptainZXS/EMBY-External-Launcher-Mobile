@@ -59,6 +59,51 @@ class MainActivity : Activity() {
     @Volatile
     private var embySession: EmbySession? = null
 
+    /**
+     * Standalone Remote Control mode: launched from the EMBY External Launcher with
+     * EXTRA_REMOTE_ONLY. Emby auth/session bridges are inert in this mode and
+     * receiver connection secrets are stored only through [RemoteSecretStore].
+     */
+    private var remoteOnly = false
+    private lateinit var remoteSecretStore: RemoteSecretStore
+
+    private fun remotePrefs() =
+        applicationContext.getSharedPreferences("emby_launcher_remote_prefs", MODE_PRIVATE)
+
+    private fun remoteConnectionKey(host: String, port: Int): String = "$host|$port"
+
+    private fun isValidRemoteHost(host: String): Boolean =
+        host.isNotEmpty() && host.length <= 200 &&
+            Regex("^[A-Za-z0-9.:_-]+$").matches(host) &&
+            !Regex("^[.:-]+$").matches(host)
+
+    private fun loadRemoteConnectionJson(): String {
+        val prefs = remotePrefs()
+        val host = prefs.getString("host", "").orEmpty()
+        if (host.isBlank()) return "{}"
+        val port = prefs.getInt("port", 8765).coerceIn(1, 65535)
+        val secret = try { remoteSecretStore.load(remoteConnectionKey(host, port)) } catch (_: Exception) { JSONObject() }
+        val token = secret.optString("token").trim()
+        val pin = secret.optString("pin").trim()
+        return JSONObject()
+            .put("host", host)
+            .put("port", port)
+            .put("pin", pin)
+            .put("token", token)
+            .put("authMode", if (token.isNotBlank()) "token" else "pin")
+            .toString()
+    }
+
+    private fun clearRemoteConnectionInternal() {
+        val prefs = remotePrefs()
+        val host = prefs.getString("host", "").orEmpty()
+        val port = prefs.getInt("port", 8765)
+        if (host.isNotBlank()) {
+            try { remoteSecretStore.clear(remoteConnectionKey(host, port)) } catch (_: Exception) { }
+        }
+        prefs.edit().clear().commit()
+    }
+
     private fun deviceDisplayName(): String {
         val maker = Build.MANUFACTURER?.trim().orEmpty()
         val model = Build.MODEL?.trim().orEmpty()
@@ -88,6 +133,7 @@ class MainActivity : Activity() {
 
     /** Session state is @Volatile; fall back to the secure store if it is not loaded yet. */
     private fun currentEmbySession(): EmbySession? {
+        if (remoteOnly) return null
         embySession?.let { return it }
         return try {
             val stored = embyStore.load()
@@ -149,6 +195,7 @@ class MainActivity : Activity() {
          */
         @JavascriptInterface
         fun discoverEmbyServers() {
+            if (remoteOnly) return
             Thread {
                 val servers = discoverEmbyServerList()
                 val array = JSONArray()
@@ -170,6 +217,7 @@ class MainActivity : Activity() {
          */
         @JavascriptInterface
         fun probeEmbyServer(url: String, callbackId: String) {
+            if (remoteOnly) return
             Thread {
                 val result = probeEmbyServerInternal(url)
                 val payload = JSONObject()
@@ -196,6 +244,7 @@ class MainActivity : Activity() {
          */
         @JavascriptInterface
         fun authenticateEmby(serverUrl: String, username: String, password: String, callbackId: String) {
+            if (remoteOnly) return
             val id = callbackId.trim().take(80)
             if (id.isEmpty() || authJobs.containsKey(id)) return
             val job = EmbyAuthJob(id)
@@ -254,6 +303,7 @@ class MainActivity : Activity() {
          */
         @JavascriptInterface
         fun openPlayer(itemId: String, queueItemIdsJson: String, title: String) {
+            if (remoteOnly) return
             val id = itemId.trim()
             if (id.isEmpty() || id.length > 128 ||
                 !id.all { it.isLetterOrDigit() || it == '-' || it == '_' }
@@ -282,10 +332,17 @@ class MainActivity : Activity() {
             userId: String,
             userName: String,
             serverId: String
-        ): String = saveEmbySessionInternal(serverUrl, accessToken, userId, userName, serverId)
+        ): String {
+            if (remoteOnly) {
+                return JSONObject().put("hasSession", false).put("saved", false)
+                    .put("error", "remote_only").toString()
+            }
+            return saveEmbySessionInternal(serverUrl, accessToken, userId, userName, serverId)
+        }
 
         @JavascriptInterface
         fun clearEmbySession() {
+            if (remoteOnly) return
             embySession = null
             try { embyStore.clear() } catch (_: Exception) { }
             clearArtworkCache()
@@ -294,6 +351,7 @@ class MainActivity : Activity() {
         /** Clear the native authenticated artwork LRU after a server library refresh. */
         @JavascriptInterface
         fun clearEmbyImageCache() {
+            if (remoteOnly) return
             clearArtworkCache()
         }
 
@@ -312,6 +370,7 @@ class MainActivity : Activity() {
             maxWidth: Int,
             callbackId: String
         ) {
+            if (remoteOnly) return
             val id = callbackId.trim().take(80)
             if (id.isEmpty()) return
             val safeItemId = sanitizeImageItemId(itemId)
@@ -356,7 +415,8 @@ class MainActivity : Activity() {
 
         /** Non-secret session info only; the access token is never returned to JS. */
         @JavascriptInterface
-        fun getEmbySessionInfo(): String = embySessionInfoJson()
+        fun getEmbySessionInfo(): String =
+            if (remoteOnly) JSONObject().put("hasSession", false).toString() else embySessionInfoJson()
 
         /**
          * Perform an authenticated Emby REST request natively. path must be a
@@ -365,6 +425,7 @@ class MainActivity : Activity() {
          */
         @JavascriptInterface
         fun embyRequest(method: String, path: String, body: String, callbackId: String) {
+            if (remoteOnly) return
             Thread {
                 val result = performEmbyRequest(method, path, body)
                 val payload = JSONObject()
@@ -380,6 +441,72 @@ class MainActivity : Activity() {
                     )
                 }
             }.start()
+        }
+
+        /** True when this WebView shell runs as the standalone Remote Control. */
+        @JavascriptInterface
+        fun isRemoteOnly(): Boolean = remoteOnly
+
+        /**
+         * Load the saved receiver connection (host/port + PIN/token) from the
+         * Android Keystore-backed RemoteSecretStore. Never stored in
+         * localStorage while running remote-only.
+         */
+        @JavascriptInterface
+        fun loadRemoteConnection(): String =
+            if (!remoteOnly) "{}" else try { loadRemoteConnectionJson() } catch (_: Exception) { "{}" }
+
+        /**
+         * Persist the receiver address and pairing secret securely. Passing a
+         * blank host clears the saved receiver connection. Returns true when
+         * the operation succeeded.
+         */
+        @JavascriptInterface
+        fun saveRemoteConnection(
+            host: String,
+            port: Int,
+            pin: String,
+            token: String,
+            authMode: String
+        ): Boolean {
+            if (!remoteOnly) return false
+            val safeHost = host.trim().take(200)
+            if (safeHost.isBlank()) {
+                clearRemoteConnectionInternal()
+                return true
+            }
+            if (!isValidRemoteHost(safeHost)) return false
+            if (port !in 1..65535) return false
+            val safePin = pin.trim().take(128)
+            val safeToken = token.trim().take(4096)
+            val key = remoteConnectionKey(safeHost, port)
+            val saved = try {
+                remoteSecretStore.save(key, safeToken, safePin)
+            } catch (_: Exception) {
+                false
+            }
+            if (!saved) return false
+            remotePrefs().edit()
+                .putString("host", safeHost)
+                .putInt("port", port)
+                .putString("authMode", if (authMode == "token" && safeToken.isNotBlank()) "token" else "pin")
+                .commit()
+            return true
+        }
+
+        @JavascriptInterface
+        fun clearRemoteConnection() {
+            if (!remoteOnly) return
+            clearRemoteConnectionInternal()
+        }
+
+        /** Close the Remote Control activity and return to the launcher. */
+        @JavascriptInterface
+        fun exitRemote(): Boolean {
+            runOnUiThread {
+                try { finish() } catch (_: Exception) { }
+            }
+            return true
         }
 
         /** Open the official PotPlayer website in the device browser. */
@@ -708,9 +835,13 @@ class MainActivity : Activity() {
             window.navigationBarColor = Color.parseColor("#070A0F")
         }
 
-        embyStore = EmbySessionStore(applicationContext)
-        embySession = embyStore.load()
-        embyAuthClient = EmbyAuthClient(applicationContext, deviceDisplayName())
+        remoteOnly = intent?.getBooleanExtra(EXTRA_REMOTE_ONLY, false) ?: false
+        remoteSecretStore = RemoteSecretStore(applicationContext)
+        if (!remoteOnly) {
+            embyStore = EmbySessionStore(applicationContext)
+            embySession = embyStore.load()
+            embyAuthClient = EmbyAuthClient(applicationContext, deviceDisplayName())
+        }
 
         webView = WebView(this).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -750,7 +881,9 @@ class MainActivity : Activity() {
                     val uri = Uri.parse(request.url?.toString() ?: return null)
                     if (uri.host != VIRTUAL_HOST) return null
                     val path = uri.path ?: "/"
-                    if (path == "/emby-image") return proxyEmbyImage(uri)
+                    if (path == "/emby-image") {
+                        return if (remoteOnly) imageError(403) else proxyEmbyImage(uri)
+                    }
                     return serveAsset(path)
                 }
 
@@ -782,7 +915,10 @@ class MainActivity : Activity() {
             WebView.setWebContentsDebuggingEnabled(true)
         }
 
-        webView.loadUrl("http://$VIRTUAL_HOST/index.html")
+        webView.loadUrl(
+            if (remoteOnly) "http://$VIRTUAL_HOST/index.html?remoteOnly=1"
+            else "http://$VIRTUAL_HOST/index.html"
+        )
     }
 
     /**
@@ -1110,7 +1246,9 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private companion object {
+    companion object {
+        /** When true, the WebView shell runs as the standalone Remote Control (no Emby auth). */
+        const val EXTRA_REMOTE_ONLY = "remote_only"
         const val VIRTUAL_HOST = "appassets.local"
         const val TAG = "EmbyArtwork"
         const val IMAGE_CACHE_BYTES = 24 * 1024 * 1024

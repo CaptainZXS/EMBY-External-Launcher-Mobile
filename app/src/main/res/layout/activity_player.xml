@@ -95,7 +95,7 @@
             android:layout_marginTop="8dp"
             android:gravity="center"
             android:maxWidth="280dp"
-            android:textColor="#FFC7C7"
+            android:textColor="#FF6B6B"
             android:textSize="12sp" />
 
         <LinearLayout
@@ -113,7 +113,7 @@
                 android:paddingStart="18dp"
                 android:paddingEnd="18dp"
                 android:text="Retry"
-                android:textColor="#EAFFEF"
+                android:textColor="#F2F5F7"
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
@@ -127,7 +127,7 @@
                 android:paddingStart="18dp"
                 android:paddingEnd="18dp"
                 android:text="Close"
-                android:textColor="#F1F6F3"
+                android:textColor="#F2F5F7"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -207,7 +207,7 @@
                     android:shadowDx="0"
                     android:shadowDy="1"
                     android:shadowRadius="3"
-                    android:textColor="#C9DAD4"
+                    android:textColor="#AFBAC5"
                     android:textSize="10sp" />
             </LinearLayout>
 
@@ -323,7 +323,7 @@
                     android:layout_height="wrap_content"
                     android:fontFamily="monospace"
                     android:text="00:00"
-                    android:textColor="#E6F2EE"
+                    android:textColor="#F2F5F7"
                     android:textSize="10sp" />
 
                 <SeekBar
@@ -333,9 +333,9 @@
                     android:layout_weight="1"
                     android:max="1000"
                     android:progressBackgroundTint="#55FFFFFF"
-                    android:progressTint="#8CE8A2"
+                    android:progressTint="#52B54B"
                     android:splitTrack="false"
-                    android:thumbTint="#EAFFEF" />
+                    android:thumbTint="#F2F5F7" />
 
                 <TextView
                     android:id="@+id/durationText"
@@ -344,7 +344,7 @@
                     android:fontFamily="monospace"
                     android:gravity="end"
                     android:text="00:00"
-                    android:textColor="#B8C9C4"
+                    android:textColor="#AFBAC5"
                     android:textSize="10sp" />
             </LinearLayout>
 
@@ -374,7 +374,7 @@
                     android:maxLines="1"
                     android:paddingStart="8dp"
                     android:paddingEnd="8dp"
-                    android:textColor="#C9DAD4"
+                    android:textColor="#AFBAC5"
                     android:textSize="10sp" />
 
                 <ImageView
@@ -412,9 +412,9 @@
                     android:max="100"
                     android:progress="100"
                     android:progressBackgroundTint="#55FFFFFF"
-                    android:progressTint="#8CE8A2"
+                    android:progressTint="#52B54B"
                     android:splitTrack="false"
-                    android:thumbTint="#EAFFEF" />
+                    android:thumbTint="#F2F5F7" />
 
                 <View
                     android:layout_width="0dp"
@@ -450,7 +450,7 @@
                     android:contentDescription="Playback speed"
                     android:gravity="center"
                     android:text="1x"
-                    android:textColor="#EAFFEF"
+                    android:textColor="#F2F5F7"
                     android:textSize="10sp"
                     android:textStyle="bold" />
 
