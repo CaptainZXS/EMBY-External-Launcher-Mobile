@@ -4,6 +4,7 @@
     <color name="remote_bg">#090C0F</color>
     <color name="remote_accent">#52B54B</color>
     <color name="remote_icon_bg">#FFFFFFFF</color>
+    <color name="app_icon_style2_bg">#000000</color>
     <color name="emby_background">#090C0F</color>
     <color name="emby_surface">#10161C</color>
     <color name="emby_accent">#52B54B</color>

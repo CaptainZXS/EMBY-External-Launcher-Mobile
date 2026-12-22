@@ -3,6 +3,7 @@ package com.mediaremote.app.ui
 import android.text.format.DateFormat
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Lock
@@ -57,12 +59,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.imageLoader
+import com.mediaremote.app.AppIconStyle
 import com.mediaremote.app.ArtworkSize
 import com.mediaremote.app.EmbyProfile
 import com.mediaremote.app.LauncherViewModel
@@ -95,7 +100,7 @@ fun SettingsScreen(
     onOpenOffline: () -> Unit = {}
 ) {
     val bottomInset = LocalEmbyContentBottomInset.current
-    val viewModel = appViewModel { SettingsViewModel(it.repository, it.preferences, it.shortsRepository) }
+    val viewModel = appViewModel { SettingsViewModel(it.repository, it.preferences, it.shortsRepository, it.appIconManager) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -350,6 +355,80 @@ fun SettingsScreen(
                             label = size.label,
                             selected = state.artwork.size == size,
                             onClick = { viewModel.setArtworkSize(size) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------------------ App icon
+        SettingsSectionTitle("App Icon Style")
+        SettingsCard {
+            Text(
+                text = "Choose the launcher icon shown on your home screen. Changes apply without reinstalling and are kept across restarts and updates.",
+                style = MaterialTheme.typography.bodySmall,
+                color = LauncherColors.TextSecondary
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AppIconStyle.values().forEach { style ->
+                    val selected = state.appIconStyle == style
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { viewModel.setAppIconStyle(style) }
+                            .padding(2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(108.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(LauncherColors.SurfaceElevated),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(style.previewRes),
+                                contentDescription = "${style.label} preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(88.dp).clip(RoundedCornerShape(20.dp))
+                            )
+                            if (selected) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                        .size(22.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(LauncherColors.Accent),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = style.label + if (style.isDefault) " (Default)" else "",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (selected) LauncherColors.Accent else LauncherColors.TextPrimary
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = style.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LauncherColors.TextSecondary,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
                     }
                 }

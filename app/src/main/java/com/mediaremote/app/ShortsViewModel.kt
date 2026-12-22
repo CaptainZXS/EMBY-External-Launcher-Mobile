@@ -19,6 +19,12 @@ sealed interface ShortsUiEvent {
     data object AdvanceToNext : ShortsUiEvent
 }
 
+/** One-shot UI events emitted by the landscape Shorts feed. */
+sealed interface ShortsLandscapeUiEvent {
+    /** The active landscape Short ended and the feed should move to the next Short. */
+    data object AdvanceToNext : ShortsLandscapeUiEvent
+}
+
 /** Observable UI state of the Shorts feed. */
 data class ShortsUiState(
     val loaded: Boolean = false,
@@ -35,7 +41,15 @@ data class ShortsUiState(
     val maxDurationSeconds: Int = ShortsClassifier.DEFAULT_MAX_DURATION_SECONDS,
     val aspectRatioThreshold: Double = ShortsClassifier.DEFAULT_ASPECT_RATIO_THRESHOLD,
     val feedOrder: ShortsFeedOrder = ShortsFeedOrder.RECENTLY_ADDED,
-    val player: ShortsPlayerState = ShortsPlayerState()
+    val player: ShortsPlayerState = ShortsPlayerState(),
+    /** When true, the Shorts screen shows landscape videos instead of the
+     * vertical portrait Shorts feed. */
+    val landscapeMode: Boolean = false,
+    /** Landscape video candidates, sorted most recently indexed first. */
+    val landscapeItems: List<ShortsIndexEntry> = emptyList(),
+    /** Item at the current landscape feed page; null with non-empty items
+     * means the end page. */
+    val landscapeAnchorItemId: String? = null,
 )
 
 /**
@@ -63,6 +77,9 @@ class ShortsViewModel(private val container: AppContainer) : ViewModel() {
     private val _events = MutableSharedFlow<ShortsUiEvent>(extraBufferCapacity = 1)
     val events: SharedFlow<ShortsUiEvent> = _events.asSharedFlow()
 
+    private val _landscapeEvents = MutableSharedFlow<ShortsLandscapeUiEvent>(extraBufferCapacity = 1)
+    val landscapeEvents: SharedFlow<ShortsLandscapeUiEvent> = _landscapeEvents.asSharedFlow()
+
     private var controller: ShortsPlaybackController? = null
     private var playerStateJob: Job? = null
     private var pendingLoadJob: Job? = null
@@ -71,8 +88,13 @@ class ShortsViewModel(private val container: AppContainer) : ViewModel() {
     private var screenEntered = false
     private var currentPageItemId: String? = null
     private var lastPageIndex = 0
-    private var userSelectedPage = false
+    private var landscapePageItemId: String? = null
+    private var landscapeLastPageIndex = 0
+    private var landscapeItems: List<ShortsIndexEntry> = emptyList()
+    private var landscapeInitialized = false
+    private var landscapeUserSelectedPage = false
     private var onEndPage = false
+    private var userSelectedPage = false
     private var anchorInitialized = false
     private var feedOrder: ShortsFeedOrder = ShortsFeedOrder.RECENTLY_ADDED
 
@@ -111,8 +133,14 @@ class ShortsViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(player = ctrl.state.value) }
         // If the feed was already loaded and this is a re-entry, resume the
         // current Short. Normal first entry is driven by the pager settling.
-        currentPageItemId?.let { itemId ->
-            if (ctrl.state.value.activeItemId != itemId) scheduleLoad(itemId)
+        if (_state.value.landscapeMode) {
+            landscapePageItemId?.let { itemId ->
+                if (ctrl.state.value.activeItemId != itemId) scheduleLandscapeLoad(itemId)
+            }
+        } else {
+            currentPageItemId?.let { itemId ->
+                if (ctrl.state.value.activeItemId != itemId) scheduleLoad(itemId)
+            }
         }
     }
 
@@ -138,7 +166,13 @@ class ShortsViewModel(private val container: AppContainer) : ViewModel() {
         // that transition now instead of leaving the feed on a finished item.
         val endedItemId = player.activeItemId ?: return
         if (!player.ended || player.error != null) return
-        if (_state.value.items.size <= 1) {
+        if (_state.value.landscapeMode && landscapePageItemId == endedItemId) {
+            if (landscapeItems.size <= 1) {
+                controller?.restartCurrent()
+            } else {
+                handleLandscapePlaybackEnded(endedItemId)
+            }
+        } else if (_state.value.items.size <= 1) {
             controller?.restartCurrent()
         } else {
             handlePlaybackEnded(endedItemId)
@@ -210,6 +244,63 @@ class ShortsViewModel(private val container: AppContainer) : ViewModel() {
         shortsRepository.requestFullRescan()
     }
 
+    /** Switches between the vertical portrait Shorts feed and the horizontal
+     *  landscape video feed. The shared playback controller is stopped so the
+     *  current item does not keep playing across the mode switch. */
+    fun setLandscapeMode(enabled: Boolean) {
+        _state.update { it.copy(landscapeMode = enabled) }
+        cancelPendingLoads()
+        controller?.stopForPageSwitch()
+    }
+
+    /** Called whenever the landscape pager's current page changes
+     *  (including mid-swipe). Stops the previous Short immediately so audio
+     *  never overlaps and rapid swiping does not create playback sessions. */
+    fun onLandscapePageChanged(index: Int, itemId: String?) {
+        landscapeUserSelectedPage = true
+        landscapeLastPageIndex = index.coerceAtLeast(0)
+        landscapePageItemId = itemId
+        if (itemId != null) preferences.shortsLastLandscapeItemId = itemId
+        _state.update { it.copy(landscapeAnchorItemId = itemId) }
+
+        val activeId = controller?.state?.value?.activeItemId
+        val pageChangedAway = itemId == null || (activeId != null && activeId != itemId)
+        if (pageChangedAway) {
+            cancelPendingLoads()
+            controller?.stopForPageSwitch()
+        } else if (activeId == null) {
+            cancelPendingLoads()
+        }
+    }
+
+    /** Called when the landscape pager finishes scrolling onto [index].
+     *  Loading is debounced briefly so quick successive swipes never start
+     *  extra playback sessions. */
+    fun onLandscapePageSettled(index: Int, itemId: String?) {
+        landscapeUserSelectedPage = true
+        landscapeLastPageIndex = index.coerceAtLeast(0)
+        landscapePageItemId = itemId
+        if (itemId != null) preferences.shortsLastLandscapeItemId = itemId
+        _state.update { it.copy(landscapeAnchorItemId = itemId) }
+        cancelPendingLoads()
+        if (!screenEntered) return
+        if (itemId == null) {
+            controller?.stopForPageSwitch()
+            return
+        }
+        scheduleLandscapeLoad(itemId)
+    }
+
+    /** Advances to the next landscape Short when the active Short ends. */
+    fun handleLandscapePlaybackEnded(itemId: String): Boolean {
+        val items = landscapeItems
+        if (items.size <= 1) return false
+        val index = items.indexOfFirst { it.item.id == itemId }
+        if (index < 0) return true
+        _landscapeEvents.tryEmit(ShortsLandscapeUiEvent.AdvanceToNext)
+        return true
+    }
+
     fun setFeedOrder(order: ShortsFeedOrder) {
         if (feedOrder == order) return
         feedOrder = order
@@ -236,7 +327,15 @@ class ShortsViewModel(private val container: AppContainer) : ViewModel() {
             deviceName = container.deviceName,
             scope = viewModelScope
         )
-        ctrl.onPlaybackEnded = { itemId -> handlePlaybackEnded(itemId) }
+        ctrl.onPlaybackEnded = { itemId ->
+            // Portrait and landscape feeds share one playback controller, so
+            // the ended callback must route to the active feed.
+            if (_state.value.landscapeMode && landscapePageItemId == itemId) {
+                handleLandscapePlaybackEnded(itemId)
+            } else {
+                handlePlaybackEnded(itemId)
+            }
+        }
         controller = ctrl
         _state.update { it.copy(player = ctrl.state.value) }
     }
@@ -288,8 +387,43 @@ class ShortsViewModel(private val container: AppContainer) : ViewModel() {
         prefetchJob = null
     }
 
+    private fun scheduleLandscapeLoad(itemId: String) {
+        pendingLoadJob?.cancel()
+        prefetchJob?.cancel()
+        pendingLoadJob = viewModelScope.launch {
+            delay(LOAD_SETTLE_DEBOUNCE_MS)
+            if (!screenEntered || landscapePageItemId != itemId) return@launch
+            val entry = landscapeItems.firstOrNull { it.item.id == itemId } ?: return@launch
+            val ctrl = controller ?: return@launch
+            // Already active for this item: never restart it implicitly.
+            if (ctrl.state.value.activeItemId == itemId) return@launch
+            ctrl.load(entry)
+            schedulePrefetchLandscapeNext(itemId)
+        }
+    }
+
+    private fun schedulePrefetchLandscapeNext(itemId: String) {
+        prefetchJob?.cancel()
+        val items = landscapeItems
+        if (items.size <= 1) return
+        val index = items.indexOfFirst { it.item.id == itemId }
+        if (index < 0) return
+        val nextIndex = if (index + 1 < items.size) index + 1 else 0
+        val nextId = items[nextIndex].item.id
+        prefetchJob = viewModelScope.launch {
+            delay(PREFETCH_DELAY_MS)
+            if (!screenEntered || landscapePageItemId != itemId) return@launch
+            controller?.prefetch(nextId)
+        }
+    }
+
     private fun applyRepositoryState(repoState: ShortsRepositoryState) {
         val sorted = ShortsFeedSorter.sort(repoState.shorts, feedOrder)
+        landscapeItems = ShortsFeedSorter.sortLandscape(
+            repoState.shorts,
+            preferences.landscapeAspectRatioThreshold,
+            preferences.landscapeMaxDurationSeconds
+        )
         if (sorted.isEmpty()) {
             if (controller?.state?.value?.activeItemId != null) {
                 cancelPendingLoads()
@@ -331,11 +465,34 @@ class ShortsViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
         }
+        // Landscape candidates are derived from the full index independently of
+        // the portrait Shorts feed, which may legitimately be empty.
+        if (landscapeItems.isEmpty()) {
+            landscapePageItemId = null
+            landscapeLastPageIndex = 0
+            landscapeInitialized = false
+        } else if (!landscapeInitialized) {
+            val savedIndex = landscapeItems.indexOfFirst {
+                it.item.id == preferences.shortsLastLandscapeItemId
+            }
+            val initial = savedIndex.takeIf { it >= 0 } ?: 0
+            landscapePageItemId = landscapeItems[initial].item.id
+            landscapeLastPageIndex = initial
+            landscapeInitialized = true
+        } else if (landscapePageItemId != null &&
+            landscapeItems.none { it.item.id == landscapePageItemId }
+        ) {
+            val fallback = landscapeLastPageIndex.coerceIn(0, landscapeItems.lastIndex)
+            landscapePageItemId = landscapeItems[fallback].item.id
+            landscapeLastPageIndex = fallback
+        }
         _state.update { current ->
             current.copy(
                 loaded = repoState.loaded,
                 items = sorted,
                 anchorItemId = currentPageItemId,
+                landscapeItems = landscapeItems,
+                landscapeAnchorItemId = landscapePageItemId,
                 scanning = repoState.scanning,
                 scanStatus = repoState.scanStatus,
                 scanError = repoState.scanError,

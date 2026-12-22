@@ -5,6 +5,7 @@ package com.mediaremote.app.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
 import android.view.View
 import androidx.activity.compose.BackHandler
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
@@ -50,6 +53,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -102,6 +106,7 @@ import com.mediaremote.app.ShortsIndexEntry
 import com.mediaremote.app.ShortsScanProgress
 import com.mediaremote.app.ShortsScanStatus
 import com.mediaremote.app.ShortsUiEvent
+import com.mediaremote.app.ShortsLandscapeUiEvent
 import com.mediaremote.app.ShortsUiState
 import com.mediaremote.app.ShortsViewModel
 import com.mediaremote.app.formatShortDuration
@@ -182,7 +187,29 @@ fun ShortsScreen(
         }
     }
 
-    BackHandler(onBack = onExit)
+    // Landscape video mode locks the device to landscape so the video fills
+    // the screen regardless of the system auto-rotate setting. The previous
+    // orientation is restored when leaving landscape mode.
+    var originalOrientation by remember {
+        mutableStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+    }
+    DisposableEffect(state.landscapeMode) {
+        val activity = context.findActivity()
+        if (state.landscapeMode) {
+            originalOrientation =
+                activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            activity?.requestedOrientation = originalOrientation
+        }
+        onDispose {
+            activity?.requestedOrientation = originalOrientation
+        }
+    }
+
+    BackHandler(onBack = {
+        if (state.landscapeMode) viewModel.setLandscapeMode(false) else onExit()
+    })
 
     BoxWithConstraints(
         modifier = Modifier
@@ -190,7 +217,17 @@ fun ShortsScreen(
             .background(Color.Black)
     ) {
         val wide = maxWidth >= 600.dp
-        if (state.items.isEmpty()) {
+        if (state.landscapeMode) {
+            ShortsLandscapeFeed(
+                state = state,
+                viewModel = viewModel,
+                session = session,
+                playerView = playerView,
+                onExitToPortrait = { viewModel.setLandscapeMode(false) },
+                onOpenDetails = onOpenDetails,
+                onOpenLibraries = onOpenLibraries
+            )
+        } else if (state.items.isEmpty()) {
             ShortsEmptyOrScanningState(
                 state = state,
                 onExit = onExit,
@@ -571,7 +608,8 @@ private fun ShortsTopBar(
     currentIndex: Int,
     showingEnd: Boolean,
     onExit: () -> Unit,
-    onRescan: () -> Unit
+    onRescan: () -> Unit,
+    title: String = "Shorts"
 ) {
     Row(
         modifier = Modifier
@@ -603,7 +641,7 @@ private fun ShortsTopBar(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "Shorts",
+                    text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White
@@ -1120,6 +1158,569 @@ private fun ShortsEndPage(
                 onClick = onOpenLibraries,
                 icon = Icons.Rounded.VideoLibrary,
                 modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+/**
+ * Horizontal landscape Shorts feed. Shares the single playback controller and
+ * PlayerView with the vertical feed, so only one Emby playback session exists
+ * at a time.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+private fun ShortsLandscapeFeed(
+    state: ShortsUiState,
+    viewModel: ShortsViewModel,
+    session: SessionState.Active,
+    playerView: PlayerView,
+    onExitToPortrait: () -> Unit,
+    onOpenDetails: (String) -> Unit,
+    onOpenLibraries: () -> Unit
+) {
+    val items = state.landscapeItems
+    val serverUrl = session.session.serverUrl
+    val accessToken = session.session.accessToken
+    val scope = rememberCoroutineScope()
+    val player = state.player
+
+    val latestItems by rememberUpdatedState(items)
+    val initialPage = remember {
+        val anchor = state.landscapeAnchorItemId
+        if (anchor == null) items.size
+        else items.indexOfFirst { it.item.id == anchor }.takeIf { it >= 0 } ?: 0
+    }
+    // Index == items.size is the end page, so the feed always has a valid
+    // page even while the repository swaps items during a rescan.
+    val pagerState = rememberPagerState(
+        initialPage = initialPage.coerceIn(0, items.size),
+        pageCount = { latestItems.size + 1 }
+    )
+    val currentEntry = latestItems.getOrNull(pagerState.currentPage)
+    val currentPage = pagerState.currentPage
+    val showingEnd = currentPage >= latestItems.size
+    val anchorIndex = state.landscapeAnchorItemId
+        ?.let { anchor -> latestItems.indexOfFirst { it.item.id == anchor } }
+        ?: latestItems.size
+
+    var controlsVisible by remember { mutableStateOf(true) }
+
+    // Restore the ViewModel's feed position when items are reordered/removed.
+    LaunchedEffect(anchorIndex, latestItems.size) {
+        if (anchorIndex < 0 || anchorIndex > latestItems.size) return@LaunchedEffect
+        if (anchorIndex != pagerState.currentPage && !pagerState.isScrollInProgress) {
+            pagerState.scrollToPage(anchorIndex)
+        }
+    }
+
+    // Report page changes immediately so the previous Short is stopped before
+    // the swipe settles, and report settled pages to debounce loading.
+    LaunchedEffect(viewModel, pagerState) {
+        snapshotFlow { pagerState.currentPage }
+            .distinctUntilChanged()
+            .collect { index ->
+                val list = latestItems
+                viewModel.onLandscapePageChanged(index, list.getOrNull(index)?.item?.id)
+            }
+    }
+    LaunchedEffect(viewModel, pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { index ->
+                val list = latestItems
+                viewModel.onLandscapePageSettled(index, list.getOrNull(index)?.item?.id)
+            }
+    }
+
+    // Advance to the next landscape Short when the active video ends.
+    LaunchedEffect(viewModel, pagerState) {
+        viewModel.landscapeEvents.collect { event ->
+            when (event) {
+                ShortsLandscapeUiEvent.AdvanceToNext -> {
+                    val list = latestItems
+                    if (list.size > 1) {
+                        val anchor = viewModel.state.value.landscapeAnchorItemId
+                        val index = list.indexOfFirst { it.item.id == anchor }
+                        val target = if (index >= 0 && index + 1 < list.size) index + 1 else list.size
+                        if (target in 0..list.size && target != pagerState.currentPage) {
+                            pagerState.animateScrollToPage(target)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Controls fade away during uninterrupted playback and return on tap or
+    // whenever the page, error or ended state changes.
+    LaunchedEffect(state.landscapeAnchorItemId) { controlsVisible = true }
+    LaunchedEffect(player.error, player.ended) {
+        if (player.error != null || player.ended) controlsVisible = true
+    }
+    LaunchedEffect(
+        controlsVisible,
+        player.activeItemId,
+        player.playing,
+        player.loading,
+        player.error,
+        player.ended
+    ) {
+        if (controlsVisible && player.playing && !player.loading &&
+            player.error == null && !player.ended
+        ) {
+            delay(CONTROLS_AUTO_HIDE_MS)
+            val latest = viewModel.state.value.player
+            if (latest.playing && latest.error == null && !latest.ended) {
+                controlsVisible = false
+            }
+        }
+    }
+
+    val exoPlayer = if (player.playerGeneration > 0) viewModel.playerForView() else null
+    val showPlayer = player.activeItemId != null && player.error == null
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { controlsVisible = !controlsVisible })
+            }
+    ) {
+        // Single shared player surface behind the horizontal pager. Page
+        // backdrops are transparent while the active Short's video is ready,
+        // so the video fills the feed (PlayerView uses RESIZE_MODE_FIT).
+        AndroidView(
+            factory = { playerView },
+            modifier = Modifier.fillMaxSize(),
+            update = { view ->
+                if (view.player !== exoPlayer) view.player = exoPlayer
+                view.visibility = if (showPlayer) View.VISIBLE else View.INVISIBLE
+            }
+        )
+
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize(),
+            beyondBoundsPageCount = 1,
+            key = { page ->
+                if (page < latestItems.size) "landscape-${latestItems[page].item.id}" else "landscape-end"
+            }
+        ) { page ->
+            val entry = latestItems.getOrNull(page)
+            if (entry != null) {
+                val videoReady = player.activeItemId == entry.item.id &&
+                    player.error == null &&
+                    !player.loading &&
+                    player.playerGeneration > 0
+                ShortsLandscapePageBackdrop(
+                    entry = entry,
+                    serverUrl = serverUrl,
+                    accessToken = accessToken,
+                    hideForVideo = videoReady
+                )
+            } else {
+                ShortsLandscapeEndPage(
+                    state = state,
+                    onReplay = { scope.launch { pagerState.scrollToPage(0) } },
+                    onRescan = { viewModel.rescan() },
+                    onBackToPortraits = { viewModel.setLandscapeMode(false) }
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = controlsVisible || showingEnd,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(260)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+        ) {
+            ShortsLandscapeTopBar(
+                state = state,
+                currentIndex = currentPage,
+                showingEnd = showingEnd,
+                onExitToPortrait = onExitToPortrait,
+                onRescan = { viewModel.rescan() }
+            )
+        }
+
+        if (!showingEnd && currentEntry != null) {
+            if (player.error != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.displayCutout)
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ShortsErrorCard(
+                        message = player.error,
+                        onRetry = { viewModel.retry() },
+                        onDetails = { onOpenDetails(currentEntry.item.id) }
+                    )
+                }
+            } else if (player.loading || player.buffering) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.displayCutout),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x66000000)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(240)),
+                modifier = Modifier.align(Alignment.BottomEnd)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .windowInsetsPadding(WindowInsets.displayCutout)
+                        .navigationBarsPadding()
+                        .padding(end = 8.dp, bottom = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ShortsActionButton(
+                        icon = if (player.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        label = if (player.playing) "Pause" else "Play",
+                        onClick = {
+                            viewModel.togglePlayPause()
+                            controlsVisible = true
+                        }
+                    )
+                    ShortsActionButton(
+                        icon = if (player.muted) Icons.AutoMirrored.Rounded.VolumeOff
+                        else Icons.AutoMirrored.Rounded.VolumeUp,
+                        label = if (player.muted) "Unmute" else "Mute",
+                        onClick = {
+                            viewModel.toggleMute()
+                            controlsVisible = true
+                        }
+                    )
+                    ShortsActionButton(
+                        icon = Icons.Rounded.Info,
+                        label = "Details",
+                        onClick = {
+                            controlsVisible = true
+                            onOpenDetails(currentEntry.item.id)
+                        }
+                    )
+                    ShortsActionButton(
+                        icon = Icons.Rounded.VideoLibrary,
+                        label = "Libraries",
+                        onClick = onOpenLibraries
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(240)),
+                modifier = Modifier.align(Alignment.BottomStart)
+            ) {
+                ShortsBottomInfo(
+                    state = state,
+                    entry = currentEntry,
+                    viewModel = viewModel,
+                    wide = true
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Landscape page backdrop: backdrop artwork first (wide artwork suits the
+ * landscape format), with portrait artwork and the item glyph as fallback.
+ */
+@Composable
+private fun ShortsLandscapePageBackdrop(
+    entry: ShortsIndexEntry,
+    serverUrl: String,
+    accessToken: String,
+    hideForVideo: Boolean
+) {
+    if (hideForVideo) {
+        // Transparent so the shared PlayerView behind the pager is visible.
+        Box(Modifier.fillMaxSize())
+        return
+    }
+    val context = LocalContext.current
+    val item = entry.item
+    val backdropUrl = remember(
+        serverUrl,
+        item.id,
+        item.backdropTags,
+        item.parentBackdropItemId,
+        item.parentBackdropTags
+    ) {
+        resolveArtworkUrl(serverUrl, item, ArtworkKind.BACKDROP, 1600) ?: resolveArtworkUrl(
+            serverUrl,
+            item,
+            ArtworkKind.PRIMARY,
+            900
+        )
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+        contentAlignment = Alignment.Center
+    ) {
+        if (backdropUrl != null && accessToken.isNotBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(backdropUrl)
+                    .addHeader("X-Emby-Token", accessToken)
+                    .crossfade(false)
+                    .build(),
+                contentDescription = item.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            val primaryUrl = resolveArtworkUrl(serverUrl, item, ArtworkKind.PRIMARY, 900)
+            if (primaryUrl != null && accessToken.isNotBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(primaryUrl)
+                        .addHeader("X-Emby-Token", accessToken)
+                        .crossfade(false)
+                        .build(),
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = itemIcon(item),
+                    contentDescription = null,
+                    tint = EmbyDesign.colors.textMuted.copy(alpha = 0.5f),
+                    modifier = Modifier.size(64.dp)
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.40f),
+                        0.35f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.78f)
+                    )
+                )
+        )
+    }
+}
+
+/**
+ * Top bar for the landscape feed: back to the portrait Shorts feed, title and
+ * progress counter.
+ */
+@Composable
+private fun ShortsLandscapeTopBar(
+    state: ShortsUiState,
+    currentIndex: Int,
+    showingEnd: Boolean,
+    onExitToPortrait: () -> Unit,
+    onRescan: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Black.copy(alpha = 0.75f),
+                    1f to Color.Transparent
+                )
+            )
+            .windowInsetsPadding(WindowInsets.displayCutout)
+            .padding(start = 4.dp, end = 6.dp, top = 8.dp, bottom = 22.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onExitToPortrait) {
+            Icon(
+                imageVector = Icons.Rounded.ArrowBack,
+                contentDescription = "Back to portraits",
+                tint = Color.White
+            )
+        }
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Tv,
+                    contentDescription = null,
+                    tint = EmbyDesign.colors.accent,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Landscape Video",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+            }
+            if (state.scanning) {
+                val progressText = scanProgressText(state.scanProgress) ?: "Updating Shorts…"
+                Text(
+                    text = "Updating · $progressText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (!showingEnd && state.landscapeItems.isNotEmpty()) {
+            Surface(
+                color = Color(0x66000000),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, Color(0x33FFFFFF))
+            ) {
+                Text(
+                    text = "${currentIndex + 1} / ${state.landscapeItems.size}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+            Spacer(Modifier.width(2.dp))
+        }
+        IconButton(onClick = onRescan, enabled = !state.scanning) {
+            if (state.scanning) {
+                CircularProgressIndicator(
+                    color = EmbyDesign.colors.accent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Rescan Shorts",
+                    tint = Color.White
+                )
+            }
+        }
+    }
+}
+
+/**
+ * End-of-feed page for the landscape feed.
+ */
+@Composable
+private fun ShortsLandscapeEndPage(
+    state: ShortsUiState,
+    onReplay: () -> Unit,
+    onRescan: () -> Unit,
+    onBackToPortraits: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(EmbyDesign.colors.background)
+            .windowInsetsPadding(WindowInsets.displayCutout)
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 420.dp)
+                .fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = null,
+                tint = EmbyDesign.colors.accent,
+                modifier = Modifier.size(56.dp)
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "You've reached the end",
+                style = MaterialTheme.typography.headlineSmall,
+                color = EmbyDesign.colors.textPrimary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "${state.landscapeItems.size} landscape video${if (state.landscapeItems.size == 1) "" else "s"} in this feed.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = EmbyDesign.colors.textSecondary,
+                textAlign = TextAlign.Center
+            )
+            if (state.scanning) {
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        color = EmbyDesign.colors.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Updating Shorts…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = EmbyDesign.colors.textSecondary
+                    )
+                }
+            } else if (state.scanError.isNotBlank() && state.scanStatus != ShortsScanStatus.COMPLETE) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = state.scanError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = EmbyDesign.colors.warning,
+                    textAlign = TextAlign.Center
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            ShortsActionButton(
+                icon = Icons.Rounded.Tv,
+                label = "Back to portraits",
+                onClick = onBackToPortraits
+            )
+            Spacer(Modifier.height(10.dp))
+            EmbyPrimaryButton(
+                text = "Replay from the start",
+                onClick = onReplay,
+                icon = Icons.Rounded.Replay,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
+            EmbySecondaryButton(
+                text = if (state.scanning) "Scanning…" else "Rescan libraries",
+                onClick = onRescan,
+                enabled = !state.scanning,
+                icon = Icons.Rounded.Refresh,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
+            ShortsActionButton(
+                icon = Icons.Rounded.ArrowBack,
+                label = "Back to portraits",
+                onClick = onBackToPortraits
             )
         }
     }

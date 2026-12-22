@@ -1651,6 +1651,7 @@ data class SettingsUiState(
     val autoPlayNext: Boolean = true,
     val gridView: Boolean = true,
     val artwork: ArtworkSettings = ArtworkSettings(),
+    val appIconStyle: AppIconStyle = AppIconStyle.default,
     val refreshingLibrary: Boolean = false,
     val message: String = "",
     val shorts: ShortsSettings = ShortsSettings(),
@@ -1669,7 +1670,8 @@ data class SettingsUiState(
 class SettingsViewModel(
     private val repository: EmbyRepository,
     private val preferences: AppPreferences,
-    private val shortsRepository: ShortsRepository
+    private val shortsRepository: ShortsRepository,
+    private val appIconManager: AppIconManager
 ) : ViewModel() {
     private val _state = MutableStateFlow(
         SettingsUiState(
@@ -1677,6 +1679,7 @@ class SettingsViewModel(
             autoPlayNext = preferences.autoPlayNext,
             gridView = preferences.gridView,
             artwork = preferences.artwork.value,
+            appIconStyle = preferences.appIconStyle.value,
             shorts = preferences.shortsSettings.value
         )
     )
@@ -1704,6 +1707,11 @@ class SettingsViewModel(
                 _state.value = _state.value.copy(shorts = settings)
             }
         }
+        viewModelScope.launch {
+            preferences.appIconStyle.collect { style ->
+                _state.value = _state.value.copy(appIconStyle = style)
+            }
+        }
     }
 
     fun setPreferTranscode(value: Boolean) {
@@ -1729,6 +1737,16 @@ class SettingsViewModel(
     fun setArtworkSize(size: ArtworkSize) {
         preferences.setArtworkSize(size)
         _state.value = _state.value.copy(artwork = preferences.artwork.value)
+    }
+
+    fun setAppIconStyle(style: AppIconStyle) {
+        preferences.setAppIconStyle(style)
+        _state.value = _state.value.copy(appIconStyle = style)
+        if (appIconManager.apply(style)) {
+            showMessage("${style.label} selected. The home screen icon will update shortly.")
+        } else {
+            showMessage("Could not update the launcher icon. Please try again.")
+        }
     }
 
     fun refreshLibrary() {

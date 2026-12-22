@@ -21,7 +21,9 @@ import java.util.Locale
  */
 object ShortsReasons {
     const val PORTRAIT_SHORT = "portrait_short"
+    const val PORTRAIT_OR_NARROW = "portrait_or_narrow"
     const val LANDSCAPE_OR_WIDE = "landscape_or_wide"
+    const val LANDSCAPE_VIDEO = "landscape_video"
     const val MISSING_DIMENSIONS = "missing_dimensions"
     const val UNKNOWN_DURATION = "unknown_duration"
     const val TOO_LONG = "too_long"
@@ -40,6 +42,10 @@ data class ShortsClassification(
 object ShortsClassifier {
     const val DEFAULT_MAX_DURATION_SECONDS = 180
     const val DEFAULT_ASPECT_RATIO_THRESHOLD = 1.5
+    /** Landscape videos use a more generous duration limit: they are watched as
+     * landscape shorts, not full-length movies. */
+    const val LANDSCAPE_DEFAULT_MAX_DURATION_SECONDS = 1800
+    const val LANDSCAPE_DEFAULT_ASPECT_RATIO_THRESHOLD = 1.5
     const val MIN_ASPECT_RATIO_THRESHOLD = 1.0
     const val MAX_ASPECT_RATIO_THRESHOLD = 4.0
     const val MIN_MAX_DURATION_SECONDS = 5
@@ -122,6 +128,79 @@ object ShortsClassifier {
             aspectRatio = ratio,
             durationSeconds = validDuration,
             reason = ShortsReasons.PORTRAIT_SHORT
+        )
+    }
+
+    /**
+     * Classifies a video as a landscape video from its real stream dimensions
+     * and duration. Mirrors [classify] but for landscape orientation:
+     *
+     *  - valid width/height with width > height,
+     *  - width / height >= aspectRatioThreshold (captures 3:2, 16:9 and wider),
+     *  - a known duration,
+     *  - duration within the landscape limit.
+     *
+     * Resolution labels are never trusted: classification uses the actual
+     * stream dimensions reported by the Emby server.
+     */
+    fun classifyLandscape(
+        width: Int?,
+        height: Int?,
+        durationSeconds: Double?,
+        aspectRatioThreshold: Double = LANDSCAPE_DEFAULT_ASPECT_RATIO_THRESHOLD,
+        maxDurationSeconds: Int = LANDSCAPE_DEFAULT_MAX_DURATION_SECONDS
+    ): ShortsClassification {
+        if (width == null || height == null || width <= 0 || height <= 0) {
+            return ShortsClassification(
+                isShort = false,
+                width = width?.takeIf { it > 0 },
+                height = height?.takeIf { it > 0 },
+                aspectRatio = null,
+                durationSeconds = durationSeconds?.takeIf { it > 0.0 && !it.isNaN() },
+                reason = ShortsReasons.MISSING_DIMENSIONS
+            )
+        }
+        val threshold = normalizeAspectThreshold(aspectRatioThreshold)
+        val maxDuration = normalizeMaxDurationSeconds(maxDurationSeconds)
+        val ratio = width.toDouble() / height.toDouble()
+        val validDuration = durationSeconds?.takeIf { it > 0.0 && !it.isNaN() && !it.isInfinite() }
+        if (width <= height || ratio + 1e-9 < threshold) {
+            return ShortsClassification(
+                isShort = false,
+                width = width,
+                height = height,
+                aspectRatio = ratio,
+                durationSeconds = validDuration,
+                reason = ShortsReasons.PORTRAIT_OR_NARROW
+            )
+        }
+        if (validDuration == null) {
+            return ShortsClassification(
+                isShort = false,
+                width = width,
+                height = height,
+                aspectRatio = ratio,
+                durationSeconds = null,
+                reason = ShortsReasons.UNKNOWN_DURATION
+            )
+        }
+        if (validDuration > maxDuration) {
+            return ShortsClassification(
+                isShort = false,
+                width = width,
+                height = height,
+                aspectRatio = ratio,
+                durationSeconds = validDuration,
+                reason = ShortsReasons.TOO_LONG
+            )
+        }
+        return ShortsClassification(
+            isShort = true,
+            width = width,
+            height = height,
+            aspectRatio = ratio,
+            durationSeconds = validDuration,
+            reason = ShortsReasons.LANDSCAPE_VIDEO
         )
     }
 }
@@ -465,6 +544,33 @@ object ShortsFeedSorter {
 
     private fun recentKey(entry: ShortsIndexEntry): String =
         entry.item.dateCreated.ifBlank { entry.item.premiereDate }.ifBlank { entry.item.endDate }
+
+    /**
+     * Sorts indexed entries as landscape video candidates: width > height with
+     * width / height at least [aspectRatioThreshold] and a known duration
+     * within [maxDurationSeconds], sorted by most recently indexed first.
+     * Entries are filtered from the full index at read time so the portrait
+     * Shorts feed is unaffected by landscape classification thresholds.
+     */
+    fun sortLandscape(
+        entries: List<ShortsIndexEntry>,
+        aspectRatioThreshold: Double = ShortsClassifier.LANDSCAPE_DEFAULT_ASPECT_RATIO_THRESHOLD,
+        maxDurationSeconds: Int = ShortsClassifier.LANDSCAPE_DEFAULT_MAX_DURATION_SECONDS
+    ): List<ShortsIndexEntry> {
+        val threshold = ShortsClassifier.normalizeAspectThreshold(aspectRatioThreshold)
+        val maxDuration = ShortsClassifier.normalizeMaxDurationSeconds(maxDurationSeconds)
+        return entries
+            .filter { entry ->
+                val width = entry.width ?: return@filter false
+                val height = entry.height ?: return@filter false
+                val duration = entry.durationSeconds ?: return@filter false
+                width > height &&
+                    width.toDouble() / height >= threshold &&
+                    duration > 0.0 &&
+                    duration <= maxDuration
+            }
+            .sortedWith(compareByDescending<ShortsIndexEntry> { it.indexedAt }.thenBy { it.item.id })
+    }
 
     /**
      * Keep the current feed position across index updates or interruptions.

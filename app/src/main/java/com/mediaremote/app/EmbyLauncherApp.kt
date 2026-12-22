@@ -22,6 +22,9 @@ class EmbyLauncherApp : Application() {
         super.onCreate()
         instance = this
         container = AppContainer(this)
+        // Restore the selected launcher icon style on every process start,
+        // including after app updates that reset component state.
+        container.appIconManager.apply(container.preferences.appIconStyle.value)
         OfflineEngineJobService.schedule(this)
     }
 
@@ -37,6 +40,7 @@ class AppContainer(context: Context) {
     val preferences = AppPreferences(context)
     val sessionStore = EmbySessionStore(context)
     val applicationContext: Context = context.applicationContext
+    val appIconManager = AppIconManager(applicationContext)
 
     val deviceName: String = deviceDisplayName()
     val deviceId: String
@@ -345,6 +349,45 @@ class AppPreferences(
         get() = store.getString(KEY_SHORTS_LAST_ITEM, null).orEmpty()
         set(value) = store.putString(KEY_SHORTS_LAST_ITEM, value)
 
+    /** Last landscape Short the user was watching, used to restore feed position. */
+    var shortsLastLandscapeItemId: String
+        get() = store.getString(KEY_SHORTS_LAST_LANDSCAPE_ITEM, null).orEmpty()
+        set(value) = store.putString(KEY_SHORTS_LAST_LANDSCAPE_ITEM, value)
+
+    // ------------------------------------------------------------------ App icon
+
+    private val _appIconStyle = MutableStateFlow(
+        AppIconStyle.fromKey(store.getString(KEY_APP_ICON_STYLE, null))
+    )
+    val appIconStyle: StateFlow<AppIconStyle> = _appIconStyle.asStateFlow()
+
+    fun setAppIconStyle(style: AppIconStyle) {
+        store.putString(KEY_APP_ICON_STYLE, style.key)
+        _appIconStyle.value = style
+    }
+
+    /** Maximum duration (seconds) for landscape Shorts candidates. */
+    var landscapeMaxDurationSeconds: Int
+        get() = ShortsClassifier.normalizeMaxDurationSeconds(
+            store.getString(KEY_SHORTS_LANDSCAPE_MAX_DURATION, null)?.toIntOrNull()
+                ?: ShortsClassifier.LANDSCAPE_DEFAULT_MAX_DURATION_SECONDS
+        )
+        set(value) {
+            val normalized = ShortsClassifier.normalizeMaxDurationSeconds(value)
+            store.putString(KEY_SHORTS_LANDSCAPE_MAX_DURATION, normalized.toString())
+        }
+
+    /** Minimum width/height ratio for landscape Shorts candidates. */
+    var landscapeAspectRatioThreshold: Double
+        get() = ShortsClassifier.normalizeAspectThreshold(
+            store.getString(KEY_SHORTS_LANDSCAPE_ASPECT_THRESHOLD, null)?.toDoubleOrNull()
+                ?: ShortsClassifier.LANDSCAPE_DEFAULT_ASPECT_RATIO_THRESHOLD
+        )
+        set(value) {
+            val normalized = ShortsClassifier.normalizeAspectThreshold(value)
+            store.putString(KEY_SHORTS_LANDSCAPE_ASPECT_THRESHOLD, normalized.toString())
+        }
+
     companion object {
         private const val PREFS_NAME = "emby_launcher_prefs"
         private const val KEY_PREFER_TRANSCODE = "prefer_transcode"
@@ -359,5 +402,9 @@ class AppPreferences(
         private const val KEY_SHORTS_MAX_DURATION = "shorts_max_duration_seconds"
         private const val KEY_SHORTS_ASPECT_THRESHOLD = "shorts_aspect_ratio_threshold"
         private const val KEY_SHORTS_LAST_ITEM = "shorts_last_item_id"
+        private const val KEY_SHORTS_LAST_LANDSCAPE_ITEM = "shorts_last_landscape_item_id"
+        private const val KEY_SHORTS_LANDSCAPE_MAX_DURATION = "shorts_landscape_max_duration_seconds"
+        private const val KEY_SHORTS_LANDSCAPE_ASPECT_THRESHOLD = "shorts_landscape_aspect_ratio_threshold"
+        private const val KEY_APP_ICON_STYLE = "app_icon_style"
     }
 }
