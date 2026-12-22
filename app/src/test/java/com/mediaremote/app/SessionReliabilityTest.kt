@@ -769,7 +769,6 @@ class SessionReliabilityTest {
         preferences.gridView = false
         preferences.autoPlayNext = false
         preferences.setShortsAutoDetect(false)
-        preferences.setShortsShowInNavigation(false)
         preferences.setShortsMaxDurationSeconds(90)
         preferences.setShortsAspectRatioThreshold(1.8)
         preferences.shortsLastItemId = "item-7"
@@ -802,7 +801,6 @@ class SessionReliabilityTest {
         assertFalse(restored.gridView)
         assertFalse(restored.autoPlayNext)
         assertFalse(restored.shortsSettings.value.autoDetect)
-        assertFalse(restored.shortsSettings.value.showInNavigation)
         assertEquals(90, restored.shortsSettings.value.maxDurationSeconds)
         assertEquals(1.8, restored.shortsSettings.value.aspectRatioThreshold, 0.0001)
         assertEquals("item-7", restored.shortsLastItemId)

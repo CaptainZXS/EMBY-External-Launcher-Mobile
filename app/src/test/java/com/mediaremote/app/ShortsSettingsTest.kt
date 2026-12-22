@@ -33,7 +33,6 @@ class ShortsSettingsTest {
     fun defaultsMatchSensibleDetectionBehavior() {
         val settings = AppPreferences(FakePreferenceStore()).shortsSettings.value
         assertTrue(settings.autoDetect)
-        assertTrue(settings.showInNavigation)
         assertTrue(settings.holdToSeek2x)
         assertEquals(ShortsClassifier.DEFAULT_MAX_DURATION_SECONDS, settings.maxDurationSeconds)
         assertEquals(ShortsClassifier.DEFAULT_MAX_DURATION_SECONDS, 180)
@@ -47,7 +46,6 @@ class ShortsSettingsTest {
         val first = AppPreferences(store)
 
         first.setShortsAutoDetect(false)
-        first.setShortsShowInNavigation(false)
         first.setShortsMaxDurationSeconds(75)
         first.setShortsAspectRatioThreshold(1.8)
         first.shortsLastItemId = "short-42"
@@ -58,7 +56,6 @@ class ShortsSettingsTest {
         val restored = AppPreferences(store)
         val settings = restored.shortsSettings.value
         assertFalse(settings.autoDetect)
-        assertFalse(settings.showInNavigation)
         assertFalse(settings.holdToSeek2x)
         assertEquals(3f, settings.holdToSeekSpeed)
         assertEquals(75, settings.maxDurationSeconds)
@@ -73,12 +70,10 @@ class ShortsSettingsTest {
 
         preferences.setShortsMaxDurationSeconds(999_999)
         preferences.setShortsAspectRatioThreshold(0.2)
-        preferences.setShortsShowInNavigation(false)
 
         val current = preferences.shortsSettings.value
         assertEquals(ShortsClassifier.MAX_MAX_DURATION_SECONDS, current.maxDurationSeconds)
         assertEquals(ShortsClassifier.MIN_ASPECT_RATIO_THRESHOLD, current.aspectRatioThreshold, 1e-9)
-        assertFalse(current.showInNavigation)
         assertTrue(current.holdToSeek2x)
 
         val restored = AppPreferences(store)
@@ -122,7 +117,6 @@ class ShortsSettingsTest {
         val store = FakePreferenceStore()
         val preferences = AppPreferences(store)
         preferences.setShortsAutoDetect(false)
-        preferences.setShortsShowInNavigation(false)
         preferences.setShortsMaxDurationSeconds(60)
         preferences.setShortsAspectRatioThreshold(1.7)
         preferences.setShortsHoldToSeek2x(false)
@@ -138,7 +132,6 @@ class ShortsSettingsTest {
 
         val restored = AppPreferences(store).shortsSettings.value
         assertFalse(restored.autoDetect)
-        assertFalse(restored.showInNavigation)
         assertEquals(60, restored.maxDurationSeconds)
         assertEquals(1.7, restored.aspectRatioThreshold, 1e-9)
         assertFalse(restored.holdToSeek2x)
@@ -168,14 +161,4 @@ class ShortsSettingsTest {
         assertEquals(ShortsSettings.DEFAULT_HOLD_TO_SEEK_SPEED, AppPreferences(store).shortsSettings.value.holdToSeekSpeed)
     }
 
-    @Test
-    fun navigationVisibilityCanBeToggledBackOn() {
-        val store = FakePreferenceStore()
-        val preferences = AppPreferences(store)
-        preferences.setShortsShowInNavigation(false)
-        assertFalse(AppPreferences(store).shortsSettings.value.showInNavigation)
-        preferences.setShortsShowInNavigation(true)
-        assertTrue(AppPreferences(store).shortsSettings.value.showInNavigation)
-        assertTrue(preferences.shortsSettings.value.showInNavigation)
-    }
 }

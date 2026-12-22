@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -36,7 +38,6 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsRemote
-import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Warning
@@ -110,8 +111,7 @@ import com.mediaremote.app.ui.design.EmbyTopBar
 import com.mediaremote.app.ui.theme.GlassLevel
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
-import com.mediaremote.app.ui.design.HorizontalVideosFab
-import com.mediaremote.app.ui.design.ShortsFab
+import com.mediaremote.app.ui.design.FloatingShortsButton
 import com.mediaremote.app.ui.theme.EmbyDesign
 import com.mediaremote.app.ui.theme.EmbyLauncherTheme
 import kotlinx.coroutines.launch
@@ -588,7 +588,6 @@ private fun LauncherScaffold(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val shortsSettings by launcher.shortsSettings.collectAsStateWithLifecycle()
     val shortIndexState by launcher.shortsRepositoryState.collectAsStateWithLifecycle()
     val navViewModel: NavigationViewModel = appViewModel { NavigationViewModel(it.repository, it.preferences) }
     val navState by navViewModel.state.collectAsStateWithLifecycle()
@@ -624,16 +623,13 @@ private fun LauncherScaffold(
         }
     }
     val showNavBar = !isShorts && isTopLevel && navItems.isNotEmpty()
-    val showShortsFab = !isShorts && shortsSettings.showInNavigation
+    // Floating Shorts HUD is present on every route except Settings.
+    val showFloatingShortsHud = currentRoute != Routes.SETTINGS
     val systemBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val contentBottomInset = if (isShorts) {
         0.dp
     } else {
-        systemBottomInset + when {
-            showNavBar -> 86.dp
-            showShortsFab -> 76.dp
-            else -> 16.dp
-        }
+        systemBottomInset + if (showNavBar) 86.dp else 16.dp
     }
 
     val navigateTop: (String) -> Unit = { route ->
@@ -891,25 +887,40 @@ private fun LauncherScaffold(
                         .padding(bottom = 10.dp)
                 )
             }
-            if (showShortsFab) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .navigationBarsPadding()
-                        .padding(
-                            end = 16.dp,
-                            bottom = if (showNavBar) 82.dp else 18.dp
-                        ),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            if (showFloatingShortsHud) {
+                Column(
+                    modifier = (if (isShorts) {
+                        Modifier
+                            .align(Alignment.CenterStart)
+                            .windowInsetsPadding(WindowInsets.displayCutout)
+                            .padding(start = 10.dp)
+                    } else {
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(
+                                end = 16.dp,
+                                bottom = if (showNavBar) 82.dp else 18.dp
+                            )
+                    }),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.End
                 ) {
-                    HorizontalVideosFab(
-                        onClick = openHorizontal,
-                        hasContent = shortIndexState.landscapeCount > 0
+                    FloatingShortsButton(
+                        iconRes = R.drawable.ic_horizontal_video,
+                        label = "Landscape",
+                        contentDescription = "Open Landscape Shorts",
+                        active = currentRoute == Routes.HORIZONTAL,
+                        indicatorActive = shortIndexState.landscapeCount > 0,
+                        onClick = openHorizontal
                     )
-                    ShortsFab(
-                        onClick = openShorts,
-                        hasContent = shortIndexState.detectedCount > 0
+                    FloatingShortsButton(
+                        iconRes = R.drawable.ic_shorts_vertical,
+                        label = "Vertical",
+                        contentDescription = "Open Vertical Shorts",
+                        active = currentRoute == Routes.SHORTS,
+                        indicatorActive = shortIndexState.detectedCount > 0,
+                        onClick = openShorts
                     )
                 }
             }

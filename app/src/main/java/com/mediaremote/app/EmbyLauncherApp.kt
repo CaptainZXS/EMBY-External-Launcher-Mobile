@@ -170,7 +170,6 @@ private class SharedPreferencesStore(
 /** User-configurable Shorts detection and navigation preferences. */
 data class ShortsSettings(
     val autoDetect: Boolean = true,
-    val showInNavigation: Boolean = true,
     val maxDurationSeconds: Int = ShortsClassifier.DEFAULT_MAX_DURATION_SECONDS,
     val aspectRatioThreshold: Double = ShortsClassifier.DEFAULT_ASPECT_RATIO_THRESHOLD,
     /** Tap-and-hold in Shorts/Horizontal feeds fast-forwards at [holdToSeekSpeed]. */
@@ -322,7 +321,6 @@ class AppPreferences(
     private val _shortsSettings = MutableStateFlow(
         ShortsSettings(
             autoDetect = store.getBoolean(KEY_SHORTS_AUTO_DETECT, true),
-            showInNavigation = store.getBoolean(KEY_SHORTS_SHOW_IN_NAV, true),
             maxDurationSeconds = ShortsClassifier.normalizeMaxDurationSeconds(
                 store.getString(KEY_SHORTS_MAX_DURATION, null)?.toIntOrNull()
                     ?: ShortsClassifier.DEFAULT_MAX_DURATION_SECONDS
@@ -343,11 +341,6 @@ class AppPreferences(
     fun setShortsAutoDetect(value: Boolean) {
         store.putBoolean(KEY_SHORTS_AUTO_DETECT, value)
         _shortsSettings.value = _shortsSettings.value.copy(autoDetect = value)
-    }
-
-    fun setShortsShowInNavigation(value: Boolean) {
-        store.putBoolean(KEY_SHORTS_SHOW_IN_NAV, value)
-        _shortsSettings.value = _shortsSettings.value.copy(showInNavigation = value)
     }
 
     fun setShortsMaxDurationSeconds(value: Int) {
@@ -427,7 +420,6 @@ class AppPreferences(
         private const val KEY_SHOW_ARTWORK = "home_show_artwork"
         private const val KEY_ARTWORK_SIZE = "home_artwork_size"
         private const val KEY_SHORTS_AUTO_DETECT = "shorts_auto_detect"
-        private const val KEY_SHORTS_SHOW_IN_NAV = "shorts_show_in_navigation"
         private const val KEY_SHORTS_MAX_DURATION = "shorts_max_duration_seconds"
         private const val KEY_SHORTS_ASPECT_THRESHOLD = "shorts_aspect_ratio_threshold"
         private const val KEY_SHORTS_HOLD_TO_SEEK_2X = "shorts_hold_to_seek_2x"

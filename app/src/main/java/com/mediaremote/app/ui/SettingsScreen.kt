@@ -441,13 +441,6 @@ fun SettingsScreen(
         SettingsSectionTitle("Shorts")
         SettingsCard {
             ToggleRow(
-                title = "Show Shorts button",
-                subtitle = "Show the floating Shorts and Horizontal Video buttons above the navigation bar. Neither is a permanent bottom-bar item.",
-                checked = shorts.showInNavigation,
-                onCheckedChange = { viewModel.setShortsShowInNavigation(it) }
-            )
-            HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 6.dp))
-            ToggleRow(
                 title = "Automatic detection",
                 subtitle = "Scan your Emby libraries for portrait videos using real video-stream dimensions and duration. Detection runs on the device; existing Shorts stay available when this is off.",
                 checked = shorts.autoDetect,

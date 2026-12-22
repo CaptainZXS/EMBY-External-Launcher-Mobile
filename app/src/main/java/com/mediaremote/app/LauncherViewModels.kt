@@ -1779,11 +1779,6 @@ class SettingsViewModel(
         if (value) shortsRepository.onAutoDetectEnabled()
     }
 
-    fun setShortsShowInNavigation(value: Boolean) {
-        preferences.setShortsShowInNavigation(value)
-        _state.value = _state.value.copy(shorts = preferences.shortsSettings.value)
-    }
-
     fun setShortsMaxDurationSeconds(seconds: Int) {
         preferences.setShortsMaxDurationSeconds(seconds)
         _state.value = _state.value.copy(shorts = preferences.shortsSettings.value)

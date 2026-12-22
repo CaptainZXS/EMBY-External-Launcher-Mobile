@@ -1,11 +1,16 @@
 package com.mediaremote.app.ui.design
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -41,14 +46,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -96,9 +106,14 @@ fun GlassSurface(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onClick: (() -> Unit)? = null,
     onClickLabel: String? = null,
+    borderColor: Color? = null,
+    interactionSource: MutableInteractionSource? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val spec = EmbyDesign.glass(level)
+    val highlight = Brush.horizontalGradient(
+        listOf(Color.Transparent, spec.highlight, Color.Transparent)
+    )
     val shapeModifier = Modifier
         .then(modifier)
         .shadow(
@@ -110,27 +125,40 @@ fun GlassSurface(
         )
         .clip(shape)
         .background(Brush.verticalGradient(listOf(spec.topTint, spec.bottomTint)))
-        .border(width = 1.dp, color = spec.border, shape = shape)
+        .border(
+            width = if (borderColor != null) 1.5.dp else 1.dp,
+            color = borderColor ?: spec.border,
+            shape = shape
+        )
         .then(
             if (onClick != null) {
-                Modifier.clickable(onClickLabel = onClickLabel, role = Role.Button, onClick = onClick)
+                if (interactionSource != null) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = LocalIndication.current,
+                        onClickLabel = onClickLabel,
+                        role = Role.Button,
+                        onClick = onClick
+                    )
+                } else {
+                    Modifier.clickable(onClickLabel = onClickLabel, role = Role.Button, onClick = onClick)
+                }
             } else {
                 Modifier
             }
         )
+        .drawWithContent {
+            drawContent()
+            // Soft top highlight drawn without affecting measurement, so a
+            // surface without an explicit width stays wrap-content instead of
+            // expanding to the full available width.
+            drawRect(
+                brush = highlight,
+                topLeft = Offset.Zero,
+                size = Size(size.width, 1.dp.toPx())
+            )
+        }
     Box(modifier = shapeModifier) {
-        // Soft top highlight: reads as a lit glass edge without a distracting glow.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(Color.Transparent, spec.highlight, Color.Transparent)
-                    )
-                )
-        )
         Box(
             modifier = Modifier.padding(contentPadding),
             content = { content() }
@@ -732,79 +760,88 @@ private fun NavBarItem(
 }
 
 /**
- * Circular floating Shorts action shown above the bottom navigation toward the
- * bottom-right. Compact glass-matte circle with a vertical short-form video
- * icon and a small status dot; never a full-width or wide pill.
+ * Compact floating HUD button for a Shorts mode. Each button is its own
+ * glass-matte pill with an icon, short label and small status dot; there is no
+ * shared full-width bar or background container.
  */
 @Composable
-fun ShortsFab(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    hasContent: Boolean = false
-) {
-    HomeMediaCircleButton(
-        iconRes = R.drawable.ic_shorts_vertical,
-        onClick = onClick,
-        onClickLabel = "Open vertical Shorts",
-        indicatorActive = hasContent,
-        modifier = modifier
-    )
-}
-
-/**
- * Circular floating action that opens the horizontal landscape video feed.
- * Sits beside [ShortsFab] with the same glass-matte circle language and a
- * landscape-video icon.
- */
-@Composable
-fun HorizontalVideosFab(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    hasContent: Boolean = false
-) {
-    HomeMediaCircleButton(
-        iconRes = R.drawable.ic_horizontal_video,
-        onClick = onClick,
-        onClickLabel = "Open horizontal videos",
-        indicatorActive = hasContent,
-        modifier = modifier
-    )
-}
-
-@Composable
-private fun HomeMediaCircleButton(
+fun FloatingShortsButton(
     iconRes: Int,
-    onClick: () -> Unit,
-    onClickLabel: String,
+    label: String,
+    contentDescription: String,
+    active: Boolean,
     indicatorActive: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val scale by animateFloatAsState(
+        targetValue = when {
+            pressed -> 0.95f
+            hovered -> 1.02f
+            else -> 1f
+        },
+        animationSpec = tween(EmbyDesign.motion.fastMs),
+        label = "shortsHudScale"
+    )
+    val activeBorder by animateColorAsState(
+        targetValue = when {
+            active -> EmbyDesign.colors.accent.copy(alpha = 0.80f)
+            hovered -> EmbyDesign.colors.accent.copy(alpha = 0.45f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(EmbyDesign.motion.fastMs),
+        label = "shortsHudBorder"
+    )
     GlassSurface(
-        modifier = modifier,
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .semantics {
+                selected = active
+            },
         level = GlassLevel.FAB,
-        shape = CircleShape,
+        shape = RoundedCornerShape(EmbyDesign.radius.pill),
         onClick = onClick,
-        onClickLabel = onClickLabel
+        onClickLabel = contentDescription,
+        borderColor = if (active || hovered) activeBorder else null,
+        interactionSource = interactionSource
     ) {
-        Box(
-            modifier = Modifier.size(48.dp),
-            contentAlignment = Alignment.Center
+        Row(
+            modifier = Modifier
+                .height(40.dp)
+                .padding(horizontal = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 painter = painterResource(iconRes),
                 contentDescription = null,
-                tint = EmbyDesign.colors.accentBright,
-                modifier = Modifier.size(26.dp)
+                tint = if (active) EmbyDesign.colors.accentBright else EmbyDesign.colors.accent,
+                modifier = Modifier.size(20.dp)
             )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (active) EmbyDesign.colors.accentBright else EmbyDesign.colors.textPrimary,
+                maxLines = 1,
+                softWrap = false
+            )
+            Spacer(Modifier.width(7.dp))
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 9.dp, end = 9.dp)
-                    .size(7.dp)
+                    .size(6.dp)
                     .clip(CircleShape)
                     .background(
-                        if (indicatorActive) EmbyDesign.colors.accent
-                        else EmbyDesign.colors.textMuted.copy(alpha = 0.55f)
+                        when {
+                            active -> EmbyDesign.colors.accentBright
+                            indicatorActive -> EmbyDesign.colors.accent
+                            else -> EmbyDesign.colors.textMuted.copy(alpha = 0.55f)
+                        }
                     )
             )
         }
