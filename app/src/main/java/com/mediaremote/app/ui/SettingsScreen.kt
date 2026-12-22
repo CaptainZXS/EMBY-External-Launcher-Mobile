@@ -91,7 +91,8 @@ fun SettingsScreen(
     onOpenRemote: () -> Unit,
     onOpenShorts: () -> Unit,
     onOpenCustomizeHome: () -> Unit,
-    onOpenCustomizeNavigation: () -> Unit
+    onOpenCustomizeNavigation: () -> Unit,
+    onOpenOffline: () -> Unit = {}
 ) {
     val bottomInset = LocalEmbyContentBottomInset.current
     val viewModel = appViewModel { SettingsViewModel(it.repository, it.preferences, it.shortsRepository) }
@@ -541,6 +542,14 @@ fun SettingsScreen(
                 onCheckedChange = { viewModel.setGridView(it) }
             )
         }
+
+        // ------------------------------------------------------------ Offline Storage
+        val offlineViewModel: com.mediaremote.app.OfflineStorageViewModel =
+            appViewModel { com.mediaremote.app.OfflineStorageViewModel(it) }
+        OfflineStorageSettingsSection(
+            viewModel = offlineViewModel,
+            onOpenOfflineLibrary = onOpenOffline
+        )
 
         // ------------------------------------------------------------ Storage
         SettingsSectionTitle("Storage")

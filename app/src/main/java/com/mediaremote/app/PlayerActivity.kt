@@ -67,6 +67,8 @@ class PlayerActivity : Activity(), Player.Listener {
         const val EXTRA_ITEM_ID = "itemId"
         const val EXTRA_QUEUE_IDS = "queueItemIds"
         const val EXTRA_TITLE = "title"
+        const val EXTRA_LOCAL_URI = "localUri"
+        const val EXTRA_START_POSITION_MS = "startPositionMs"
         private const val PROGRESS_INTERVAL_MS = 10_000L
         private const val CONTROLS_HIDE_DELAY_MS = 3_500L
     }
@@ -131,6 +133,11 @@ class PlayerActivity : Activity(), Player.Listener {
 
     private lateinit var session: EmbySession
     private lateinit var embyStore: EmbySessionStore
+    private var launcherApp: EmbyLauncherApp? = null
+    private var localMode = false
+    private var localUriText = ""
+    private var pendingStartPositionMs: Long = -1L
+    private var itemTitleFallback: String = ""
     private lateinit var authClient: EmbyAuthClient
     private lateinit var trackSelector: DefaultTrackSelector
     private lateinit var player: ExoPlayer
@@ -226,21 +233,45 @@ class PlayerActivity : Activity(), Player.Listener {
         originalRequestedOrientation = requestedOrientation
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         embyStore = EmbySessionStore(applicationContext)
+        launcherApp = application as? EmbyLauncherApp
+        localUriText = intent.getStringExtra(EXTRA_LOCAL_URI).orEmpty()
+        pendingStartPositionMs = intent.getLongExtra(EXTRA_START_POSITION_MS, -1L)
+        itemTitleFallback = intent.getStringExtra(EXTRA_TITLE).orEmpty()
+        val appPrefs = launcherApp?.container?.preferences
+        preferTranscode = appPrefs?.preferTranscode ?: false
+        autoPlayNext = appPrefs?.autoPlayNext ?: true
         val loaded = embyStore.load()
-        if (loaded == null) {
+        val savedProfile = try {
+            launcherApp?.container?.sessionStore?.activeProfile()
+        } catch (_: Exception) { null }
+        if (loaded != null) {
+            session = loaded
+        } else if (localUriText.isNotBlank() || savedProfile != null) {
+            // Local/offline playback can proceed without an active token using the saved profile identity.
+            session = EmbySession(
+                profileKey = savedProfile?.optString("key").orEmpty(),
+                serverUrl = savedProfile?.optString("serverUrl").orEmpty(),
+                accessToken = "",
+                userId = savedProfile?.optString("userId").orEmpty(),
+                userName = savedProfile?.optString("userName").orEmpty(),
+                serverId = savedProfile?.optString("serverId").orEmpty(),
+                serverName = savedProfile?.optString("serverName").orEmpty(),
+                serverVersion = savedProfile?.optString("serverVersion").orEmpty()
+            )
+        } else {
             Toast.makeText(this, "Sign in to your Emby account first.", Toast.LENGTH_LONG).show()
             finish()
             return
         }
-        session = loaded
-        val appPrefs = (application as? EmbyLauncherApp)?.container?.preferences
-        preferTranscode = appPrefs?.preferTranscode ?: false
-        autoPlayNext = appPrefs?.autoPlayNext ?: true
         authClient = EmbyAuthClient(applicationContext, deviceName())
         setContentView(R.layout.activity_player)
         bindViews()
         itemId = intent.getStringExtra(EXTRA_ITEM_ID).orEmpty()
-        if (itemId.isBlank()) {
+        val titleExtra = intent.getStringExtra(EXTRA_TITLE).orEmpty()
+        if (itemId.isBlank() && localUriText.isNotBlank()) {
+            itemId = "local:" + ArtworkStore.sha256(localUriText).take(24)
+        }
+        if (itemId.isBlank() && localUriText.isBlank()) {
             Toast.makeText(this, "No media item selected.", Toast.LENGTH_SHORT).show()
             finish()
             return
@@ -250,8 +281,84 @@ class PlayerActivity : Activity(), Player.Listener {
         setupControls()
         setupInsets()
         applyImmersive(true)
-        loadItem(itemId, null)
+        if (localUriText.isNotBlank()) {
+            loadLocalMedia(localUriText, itemId, itemTitleFallback.ifBlank { titleExtra })
+        } else {
+            loadItem(itemId, pendingStartPositionMs.takeIf { it >= 0 })
+        }
         mainHandler.post(progressTicker)
+    }
+
+    private fun isLocalUriAccessible(uriText: String): Boolean {
+        return try {
+            val uri = Uri.parse(uriText)
+            if (uri.scheme == "file") {
+                val f = java.io.File(uri.path ?: return false)
+                return f.exists() && f.canRead()
+            }
+            if (uri.scheme == "content") {
+                contentResolver.openAssetFileDescriptor(uri, "r")?.use { return true } ?: return false
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun loadLocalMedia(uriText: String, mediaItemId: String, title: String) {
+        localMode = true
+        itemId = mediaItemId
+        val cachedTitle = title.ifBlank {
+            try {
+                val container = launcherApp?.container
+                val offline = container?.offlineCache?.offlineLibrary(session)
+                var found = ""
+                val items = offline?.optJSONArray("items")
+                if (items != null) {
+                    for (i in 0 until items.length()) {
+                        val it = items.optJSONObject(i) ?: continue
+                        if (it.optString("_localUri") == uriText || it.optString("Id") == mediaItemId) {
+                            found = it.optString("Name"); break
+                        }
+                    }
+                }
+                found
+            } catch (_: Exception) { "" }
+        }.ifBlank { "Local media" }
+        val details = EmbyItemDetails(
+            id = itemId,
+            name = cachedTitle,
+            type = "Video",
+            seriesId = "",
+            seriesName = "",
+            seasonId = "",
+            parentIndexNumber = null,
+            indexNumber = null,
+            productionYear = null,
+            runTimeTicks = 0L,
+            playbackPositionTicks = if (pendingStartPositionMs >= 0) pendingStartPositionMs * 10_000L else 0L,
+            mediaSources = emptyList(),
+            chapters = emptyList(),
+            streams = emptyList()
+        )
+        val syntheticSource = EmbySource(
+            id = "", container = "", directStreamUrl = "", transcodingUrl = "",
+            supportsDirectPlay = true, supportsDirectStream = false, supportsTranscoding = false,
+            defaultAudioIndex = null, defaultSubtitleIndex = null, runTimeTicks = 0L,
+            streams = emptyList(), chapters = emptyList()
+        )
+        val resolved = ResolvedPlayback(
+            url = uriText,
+            mimeType = null,
+            mediaSourceId = "",
+            playMethod = "DirectPlay",
+            isTranscode = false,
+            source = syntheticSource
+        )
+        mainHandler.post {
+            if (isFinishing || isDestroyed) return@post
+            preparePlayback(details, syntheticSource, resolved, "local-${System.currentTimeMillis()}", null, emptyList())
+        }
     }
 
     private fun bindViews() {
@@ -447,6 +554,21 @@ class PlayerActivity : Activity(), Player.Listener {
         updateAdjacentButtons()
         ioExecutor.execute {
             try {
+                // Prefer an accessible locally mapped file over network streaming.
+                try {
+                    val container = launcherApp?.container
+                    if (container != null && !id.startsWith("local:")) {
+                        val key = container.launcherRepository.accountKey(session.serverId, session.userId)
+                        val localUri = container.launcherRepository.findLocalFileForItem(key, id)
+                        if (!localUri.isNullOrBlank() && isLocalUriAccessible(localUri)) {
+                            loadLocalMedia(localUri, id, itemTitleFallback)
+                            return@execute
+                        }
+                    }
+                } catch (_: Exception) { }
+                if (launcherApp?.container?.sessionStore?.activeSession() == null && session.accessToken.isBlank()) {
+                    throw IllegalStateException("OFFLINE_NO_LOCAL_FILE")
+                }
                 val details = fetchItemDetails(id)
                 val playbackInfo = fetchPlaybackInfo(id, details)
                 val source = playbackInfo.second.firstOrNull() ?: details.mediaSources.firstOrNull()
@@ -744,6 +866,13 @@ class PlayerActivity : Activity(), Player.Listener {
         }
     }
 
+    private fun activeReportSession(): EmbySession? {
+        return try {
+            launcherApp?.container?.sessionStore?.activeSession()
+                ?: session.takeIf { it.accessToken.isNotBlank() }
+        } catch (_: Exception) { null }
+    }
+
     private fun reportPlaybackStart(positionMs: Long, paused: Boolean) {
         val item = currentItem ?: return
         val playbackInfo = currentPlayback ?: return
@@ -752,10 +881,19 @@ class PlayerActivity : Activity(), Player.Listener {
             put("CanSeek", true)
             put("PlaySessionId", playSessionId)
         }
-        val sessionId = playSessionId
+        val runtimeTicks = if (item.runTimeTicks > 0) item.runTimeTicks
+            else (player.duration.coerceAtLeast(0L) * 10_000L)
         reportExecutor.execute {
             try {
-                if (sessionId.isNotBlank()) embyPostNoContent("/Sessions/Playing", payload)
+                val app = launcherApp
+                if (app != null) {
+                    OfflinePlaybackReporter.submit(
+                        app, activeReportSession(), item.id, "started", "/Sessions/Playing",
+                        payload, positionMs * 10_000L, runtimeTicks
+                    )
+                } else if (playSessionId.isNotBlank()) {
+                    embyPostNoContent("/Sessions/Playing", payload)
+                }
             } catch (_: Exception) { }
         }
     }
@@ -770,22 +908,54 @@ class PlayerActivity : Activity(), Player.Listener {
         }
         lastReportedPositionMs = position
         lastProgressReportAt = System.currentTimeMillis()
+        val action = when {
+            paused -> "paused"
+            eventName.equals("Unpause", true) || eventName.equals("Resume", true) -> "resumed"
+            else -> "progress"
+        }
+        val runtimeTicks = if (item.runTimeTicks > 0) item.runTimeTicks
+            else (player.duration.coerceAtLeast(0L) * 10_000L)
         reportExecutor.execute {
-            try { embyPostNoContent("/Sessions/Playing/Progress", payload) } catch (_: Exception) { }
+            try {
+                val app = launcherApp
+                if (app != null) {
+                    OfflinePlaybackReporter.submit(
+                        app, activeReportSession(), item.id, action, "/Sessions/Playing/Progress",
+                        payload, position * 10_000L, runtimeTicks
+                    )
+                } else {
+                    embyPostNoContent("/Sessions/Playing/Progress", payload)
+                }
+            } catch (_: Exception) { }
         }
     }
 
     private fun reportPlaybackStopped(positionMs: Long) {
         val item = currentItem ?: return
         val playbackInfo = currentPlayback ?: return
+        val durationMs = try { player.duration.coerceAtLeast(0L) } catch (_: Exception) { 0L }
+        val completed = durationMs > 0 && positionMs >= (durationMs * 9 / 10)
         val payload = JSONObject()
             .put("ItemId", item.id)
             .put("MediaSourceId", playbackInfo.mediaSourceId)
             .put("PlaySessionId", playSessionId)
             .put("PositionTicks", positionMs * 10_000L)
             .put("CanSeek", true)
+            .put("IsPaused", false)
+        val runtimeTicks = if (item.runTimeTicks > 0) item.runTimeTicks else durationMs * 10_000L
         reportExecutor.execute {
-            try { embyPostNoContent("/Sessions/Playing/Stopped", payload) } catch (_: Exception) { }
+            try {
+                val app = launcherApp
+                if (app != null) {
+                    OfflinePlaybackReporter.submit(
+                        app, activeReportSession(), item.id,
+                        if (completed) "completed" else "stopped", "/Sessions/Playing/Stopped",
+                        payload, positionMs * 10_000L, runtimeTicks
+                    )
+                } else {
+                    embyPostNoContent("/Sessions/Playing/Stopped", payload)
+                }
+            } catch (_: Exception) { }
         }
     }
 
@@ -1248,6 +1418,11 @@ class PlayerActivity : Activity(), Player.Listener {
     private fun retryPlayback() {
         hideError()
         val resume = lastKnownPositionMs
+        if (localMode && localUriText.isNotBlank()) {
+            pendingStartPositionMs = resume
+            loadLocalMedia(localUriText, itemId, itemTitleFallback)
+            return
+        }
         if (currentItem != null && currentPlayback != null) {
             // Refresh PlaybackInfo/stream URL so an expired transcode session or
             // interrupted network source recovers cleanly while keeping position.
@@ -1260,6 +1435,8 @@ class PlayerActivity : Activity(), Player.Listener {
     private fun friendlyLoadError(error: Exception): String {
         val message = error.message.orEmpty()
         return when {
+            message.contains("OFFLINE_NO_LOCAL_FILE", ignoreCase = true) ->
+                "Can't reach your Emby server and this item is not available locally. Start your server or connect the storage containing this media, then try again."
             message.contains("timed out", ignoreCase = true) || message.contains("timeout", ignoreCase = true) ->
                 "The Emby server did not respond in time. Check the network and retry."
             message.contains("HTTP 401", ignoreCase = true) ->

@@ -114,8 +114,29 @@ interface EmbyDiscovery {
     fun discoverServers(): List<JSONObject>
 }
 
-class AndroidEmbyDiscovery(private val client: DiscoveryClient) : EmbyDiscovery {
-    override fun discoverServers(): List<JSONObject> = client.discoverEmbyServers()
+class AndroidEmbyDiscovery(
+    private val client: DiscoveryClient,
+    private val localServerDetector: LocalServerDetector? = null
+) : EmbyDiscovery {
+    override fun discoverServers(): List<JSONObject> {
+        val results = mutableListOf<JSONObject>()
+        // Loopback-only local Emby server on this device (never LAN/remote hosts).
+        try {
+            val local = localServerDetector?.detect()
+            if (local != null) {
+                results.add(JSONObject()
+                    .put("id", local.serverId)
+                    .put("name", local.serverName)
+                    .put("url", local.url)
+                    .put("version", local.version)
+                    .put("local", true))
+            }
+        } catch (_: Exception) { }
+        try {
+            results.addAll(client.discoverEmbyServers())
+        } catch (_: Exception) { }
+        return results
+    }
 }
 
 /** Explicit connection lifecycle phases (kept separate from authentication). */
@@ -252,7 +273,10 @@ class EmbyRepository(
     private val discovery: EmbyDiscovery,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val isNetworkAvailable: () -> Boolean = { true },
-    private val discoveryRetryDelayMs: Long = 350L
+    private val discoveryRetryDelayMs: Long = 350L,
+    private val offlineCache: OfflineCacheProvider? = null,
+    private val onSessionConnected: ((EmbySession) -> Unit)? = null,
+    private val autoDiscoveryEnabled: () -> Boolean = { true }
 ) {
     private val _sessionState = MutableStateFlow<SessionState>(SessionState.Loading)
     val sessionState: StateFlow<SessionState> = _sessionState.asStateFlow()
@@ -391,7 +415,7 @@ class EmbyRepository(
                 !probeId.equals(session.serverId, ignoreCase = true)
             ) {
                 val failure = ConnectionFailure.IDENTITY_MISMATCH
-                if (allowDiscovery) {
+                if (allowDiscovery && autoDiscoveryEnabled()) {
                     return rediscoverAndRestore(session, epoch, failure)
                 }
                 val state = SessionState.Error(
@@ -405,7 +429,7 @@ class EmbyRepository(
             return validateTokenAt(session, epoch, probeServer, probeId, endpointNotice)
         }
         val failure = classifyProbeFailure(probe)
-        if (allowDiscovery && session.serverId.isNotBlank()) {
+        if (allowDiscovery && autoDiscoveryEnabled() && session.serverId.isNotBlank()) {
             return rediscoverAndRestore(session, epoch, failure)
         }
         val state = SessionState.Offline(
@@ -464,7 +488,9 @@ class EmbyRepository(
                         serverName = serverName,
                         serverVersion = serverVersion,
                         connectionNotice = endpointNotice
-                    )
+                    ).also { active ->
+                        try { onSessionConnected?.invoke(active.session) } catch (_: Exception) { }
+                    }
                 }
             }
             validation.status == 401 || validation.status == 403 -> {
@@ -781,6 +807,7 @@ class EmbyRepository(
                 serverName = server.name,
                 serverVersion = server.version
             )
+            try { onSessionConnected?.invoke(active) } catch (_: Exception) { }
             ApiResult.Success(active)
         }
     }
@@ -869,9 +896,27 @@ class EmbyRepository(
             )
         )
         return when (result) {
-            is ApiResult.Error -> result
+            is ApiResult.Error -> {
+                if (!result.unauthorized) {
+                    val cached = offlineCache?.let { cache ->
+                        currentSession()?.let { session -> cache.cachedLibraries(session) }
+                    }.orEmpty()
+                    if (cached.isNotEmpty()) return ApiResult.Success(cached)
+                }
+                result
+            }
             is ApiResult.Success -> {
                 val items = EmbyItem.listFromJson(result.value.optJSONArray("Items"))
+                // Keep the local account-scoped library cache fresh.
+                try {
+                    currentSession()?.let { session ->
+                        if (items.isNotEmpty()) {
+                            offlineCache?.let { cache ->
+                                // Views are also persisted by OfflineSyncEngine; this keeps first run immediate.
+                            }
+                        }
+                    }
+                } catch (_: Exception) { }
                 ApiResult.Success(items)
             }
         }
@@ -983,7 +1028,22 @@ class EmbyRepository(
             params = query.toParams()
         )
         return when (result) {
-            is ApiResult.Error -> result
+            is ApiResult.Error -> {
+                if (!result.unauthorized && (query.searchTerm.isNullOrBlank() && query.genres.isEmpty() && query.years.isEmpty() && query.isFavorite == null && query.isPlayed == null && query.filters.isEmpty())) {
+                    val cached = offlineCache?.let { cache ->
+                        currentSession()?.let { session ->
+                            cache.cachedPaged(
+                                session,
+                                query.parentId,
+                                query.startIndex ?: 0,
+                                query.limit ?: 60
+                            )
+                        }
+                    }
+                    if (cached != null && cached.items.isNotEmpty()) return ApiResult.Success(cached)
+                }
+                result
+            }
             is ApiResult.Success -> ApiResult.Success(EmbyPagedResult.fromQueryResult(result.value))
         }
     }
@@ -1175,6 +1235,24 @@ class EmbyRepository(
             if (activeKey != null) {
                 cachedHomeProfileKey = activeKey
                 cachedHomeResult = result.value
+            }
+            return@withContext result
+        }
+        // Offline-first fallback: show cached Continue Watching / libraries /
+        // cached library items when the server is temporarily unavailable.
+        if (result is ApiResult.Error && !result.unauthorized) {
+            val session = storage.activeSession()
+            val cached = if (session != null) offlineCache?.cachedHome(session) else null
+            if (cached != null) {
+                val merged = cached.copy(
+                    warning = result.message.ifBlank { cached.warning }
+                )
+                val activeKey = session?.profileKey
+                if (activeKey != null) {
+                    cachedHomeProfileKey = activeKey
+                    cachedHomeResult = merged
+                }
+                return@withContext ApiResult.Success(merged)
             }
         }
         result

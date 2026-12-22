@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /** Application subclass owning the process-wide, dependency-injected services. */
 class EmbyLauncherApp : Application() {
@@ -19,7 +20,15 @@ class EmbyLauncherApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         container = AppContainer(this)
+        OfflineEngineJobService.schedule(this)
+    }
+
+    companion object {
+        @Volatile
+        var instance: EmbyLauncherApp? = null
+            private set
     }
 }
 
@@ -35,7 +44,16 @@ class AppContainer(context: Context) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val authClient = EmbyAuthClient(applicationContext, deviceName)
-    private val httpClient: EmbyHttpClient
+    val httpClient: EmbyHttpClient
+
+    // ---------------------------------------------------------- offline engine
+    val launcherPreferences = LauncherPreferences(context)
+    val artworkStore = ArtworkStore(context)
+    val launcherRepository = LauncherRepository(context, artworkStore)
+    val localServerDetector = LocalServerDetector(context)
+    val localIndexer = LocalMediaIndexer(context, launcherRepository)
+    val offlineCache = OfflineCacheProvider(launcherRepository)
+    val offlineSyncEngine: OfflineSyncEngine
 
     val repository: EmbyRepository
     val shortsIndexStore: ShortsIndexStore
@@ -44,12 +62,24 @@ class AppContainer(context: Context) {
     init {
         deviceId = authClient.deviceId
         httpClient = EmbyHttpClient(deviceName, deviceId)
+        offlineSyncEngine = OfflineSyncEngine(
+            context = applicationContext,
+            repository = launcherRepository,
+            sessionStore = sessionStore,
+            preferences = launcherPreferences,
+            httpClient = httpClient,
+            localServerDetector = localServerDetector,
+            localIndexer = localIndexer
+        )
         repository = EmbyRepository(
             auth = AndroidEmbyAuthGateway(authClient),
             transport = HttpEmbyTransport(httpClient),
             storage = AndroidEmbySessionStorage(sessionStore),
-            discovery = AndroidEmbyDiscovery(DiscoveryClient()),
-            isNetworkAvailable = { hasActiveNetwork(applicationContext) }
+            discovery = AndroidEmbyDiscovery(DiscoveryClient(), localServerDetector),
+            isNetworkAvailable = { hasActiveNetwork(applicationContext) },
+            offlineCache = offlineCache,
+            onSessionConnected = { session -> offlineSyncEngine.onSessionConnected(session) },
+            autoDiscoveryEnabled = { launcherPreferences.autoDiscoveryEnabled }
         )
         shortsIndexStore = SqliteShortsIndexStore(applicationContext)
         shortsRepository = ShortsRepository(
@@ -59,6 +89,18 @@ class AppContainer(context: Context) {
             ioDispatcher = Dispatchers.IO,
             scope = appScope
         )
+        // Non-blocking startup indexing, mapping and lightweight loopback local-server detection.
+        appScope.launch {
+            try {
+                localIndexer.indexAppAccessibleMediaFolders()
+                sessionStore.activeSession()?.let { session ->
+                    localIndexer.rebuildMappings(launcherRepository.accountKey(session.serverId, session.userId))
+                }
+                val local = localServerDetector.detectJson(sessionStore.activeSession()?.serverId.orEmpty())
+                launcherPreferences.lastLocalServerJson = local.toString()
+                launcherPreferences.lastLocalServerCheckAt = System.currentTimeMillis()
+            } catch (_: Exception) { }
+        }
     }
 
     companion object {

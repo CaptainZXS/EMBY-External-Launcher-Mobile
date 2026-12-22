@@ -93,6 +93,8 @@ import com.mediaremote.app.ui.LauncherErrorState
 import com.mediaremote.app.ui.LauncherLoading
 import com.mediaremote.app.ui.LibrariesScreen
 import com.mediaremote.app.ui.LibraryRouteScreen
+import com.mediaremote.app.ui.OfflineCachedHomeContent
+import com.mediaremote.app.ui.OfflineLibraryScreen
 import com.mediaremote.app.ui.SearchScreen
 import com.mediaremote.app.ui.SettingsScreen
 import com.mediaremote.app.ui.ShortsScreen
@@ -141,6 +143,7 @@ private object Routes {
     const val CUSTOMIZE_NAVIGATION = "customize-navigation"
     const val SEARCH = "search"
     const val SHORTS = "shorts"
+    const val OFFLINE = "offline"
     const val DETAILS_PATTERN = "details/{itemId}"
     const val LIBRARY_PATTERN = "library/{viewId}?title={title}&collectionType={collectionType}"
 
@@ -179,6 +182,20 @@ private fun startPlayback(context: Context, itemId: String, queue: List<String>,
         context.startActivity(intent)
     } catch (e: Exception) {
         Toast.makeText(context, "Could not start playback: ${e.message}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun startLocalPlayback(context: Context, uri: String, itemId: String, title: String, resumeTicks: Long) {
+    try {
+        val intent = Intent(context, PlayerActivity::class.java).apply {
+            putExtra(PlayerActivity.EXTRA_LOCAL_URI, uri)
+            putExtra(PlayerActivity.EXTRA_ITEM_ID, itemId)
+            putExtra(PlayerActivity.EXTRA_TITLE, title)
+            putExtra(PlayerActivity.EXTRA_START_POSITION_MS, resumeTicks.coerceAtLeast(0L) / 10_000L)
+        }
+        context.startActivity(intent)
+    } catch (e: Exception) {
+        Toast.makeText(context, "Could not play this local file: ${e.message}", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -462,6 +479,8 @@ private fun OfflineScreen(
     val serverName = state.serverName.ifBlank {
         state.session.serverName.ifBlank { EmbyProfile.hostOf(state.session.serverUrl) }
     }
+    val context = LocalContext.current
+    val container = (context.applicationContext as? EmbyLauncherApp)?.container
     ConnectionStateLayout(
         title = failureHeadline(state.failure),
         serverName = serverName,
@@ -474,12 +493,26 @@ private fun OfflineScreen(
         onSignOut = { launcher.signOut() },
         openRemote = openRemote,
         detailCard = {
-            SessionDetailCard(
-                listOf(
-                    "Saved address" to hostPortLabel(state.session.serverUrl),
-                    "Still signed in" to "Your encrypted session was kept. Try again reconnects, including at a new server IP."
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SessionDetailCard(
+                    listOf(
+                        "Saved address" to hostPortLabel(state.session.serverUrl),
+                        "Still signed in" to "Your encrypted session was kept. Try again reconnects, including at a new server IP."
+                    )
                 )
-            )
+                if (container != null) {
+                    OfflineCachedHomeContent(
+                        session = state.session,
+                        container = container,
+                        onPlayLocal = { uri, itemId, title, ticks ->
+                            startLocalPlayback(context, uri, itemId, title, ticks)
+                        }
+                    )
+                }
+            }
         },
         retryAction = {
             EmbyPrimaryButton(
@@ -611,6 +644,10 @@ private fun LauncherScaffold(
     val openLibrary: (EmbyItem) -> Unit = { view -> navController.navigate(Routes.library(view)) }
     val openLibraries: () -> Unit = { navigateTop(Routes.LIBRARIES) }
     val openSettings: () -> Unit = { navigateTop(Routes.SETTINGS) }
+    val openOffline: () -> Unit = { navController.navigate(Routes.OFFLINE) { launchSingleTop = true } }
+    val playLocal: (String, String, String, Long) -> Unit = { uri, itemId, title, ticks ->
+        startLocalPlayback(context, uri, itemId, title, ticks)
+    }
     val openCustomizeHome: () -> Unit = { navController.navigate(Routes.CUSTOMIZE_HOME) { launchSingleTop = true } }
     val openCustomizeNavigation: () -> Unit = {
         navController.navigate(Routes.CUSTOMIZE_NAVIGATION) { launchSingleTop = true }
@@ -750,7 +787,16 @@ private fun LauncherScaffold(
                                     onOpenRemote = openRemote,
                                     onOpenShorts = openShorts,
                                     onOpenCustomizeHome = openCustomizeHome,
-                                    onOpenCustomizeNavigation = openCustomizeNavigation
+                                    onOpenCustomizeNavigation = openCustomizeNavigation,
+                                    onOpenOffline = openOffline
+                                )
+                            }
+                            composable(Routes.OFFLINE) {
+                                val offlineViewModel: OfflineLibraryViewModel =
+                                    appViewModel { OfflineLibraryViewModel(it) }
+                                OfflineLibraryScreen(
+                                    viewModel = offlineViewModel,
+                                    onPlayLocal = playLocal
                                 )
                             }
                             composable(Routes.CUSTOMIZE_HOME) {
@@ -874,6 +920,7 @@ private fun topBarTitle(route: String?, entry: NavBackStackEntry?): String = whe
     Routes.CUSTOMIZE_NAVIGATION -> "Customize Navigation"
     Routes.SEARCH -> "Search"
     Routes.SHORTS -> "Shorts"
+    Routes.OFFLINE -> "Offline"
     Routes.DETAILS_PATTERN -> "Details"
     Routes.LIBRARY_PATTERN -> entry?.arguments?.getString("title").orEmpty().ifBlank { "Library" }
     else -> "EMBY External Launcher"
