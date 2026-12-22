@@ -53,10 +53,9 @@ Tables in `database/launcher.db`:
 
 ## 2. Encrypted credential storage
 
-- Existing `EmbySessionStore` remains the single credential store; it is now an encrypted `EmbyStoredAccount` record containing profile (`serverUrl`, `serverName`, `serverId`, `userId`, `userName`, `username`), encrypted access token, optional encrypted remembered password, `rememberCredentials`, `explicitLogout`, `lastVerifiedAt`.
-- Encryption: Android Keystore AES-256-GCM (`AES/GCM/NoPadding`), private SharedPreferences blob (`emby_session_v1`). Passwords/tokens are never stored in plaintext, never logged, and never exposed to UI models (the WebView receives only non-secret session info).
-- Remember-credentials policy is respected: password is stored only when the user checks “Remember my sign-in on this device”; silent reauthentication is attempted only when `rememberCredentials` is true and credentials exist.
-- Key invalidation/corruption: decryption failures do not crash; the undecryptable encrypted blob is copied to `filesDir/backups/credentials-undecryptable-*.txt` before the active blob is reset. Network failures never clear credentials or profile (only explicit logout or explicit rejected credentials clear tokens/passwords).
+- The standalone 2.0.0 multi-profile `EmbySessionStore` + `SecretStore` remain the single credential store and Keystore-backed AES-256-GCM (`AES/GCM/NoPadding`) token/PIN encryption is preserved. Profile metadata (`serverUrl`, `serverName`, `serverId`, `serverVersion`, `userId`, `userName`, timestamps) lives in private SharedPreferences without secrets; access tokens are encrypted per profile in `SecretStore` (`emby_token_<profileKey>`).
+- Passwords are used only for the sign-in request and are not persisted in the standalone 2.0.0 flow; an expired/revoked token therefore opens the existing one-tap re-authentication/sign-in screen (the saved profile/server remains prefilled). Tokens/PINs are never stored in plaintext, never logged, never exposed to UI models, and the legacy `media_remote_secure/emby_session_v1` blob is migrated on first launch.
+- Network failures never clear tokens or profiles; only explicit logout or a server `401/403` for the current token expires the active token. Existing logout semantics (clear active token locally first, best-effort `POST /Sessions/Logout`, keep other profiles/preferences) are preserved.
 
 ## 3. User-specific metadata encryption
 
@@ -221,7 +220,9 @@ Ciphertext uses `v1:` Base64(iv+ciphertext). Decryption failures return null/fal
 
 ## 14. Known limitations / assumptions
 
+- Remembered-password silent reauthentication is intentionally not enabled in this standalone port: the 2.0.0 flow retains encrypted tokens/PINs only, not passwords; expired tokens require re-entering the password on the existing sign-in screen (saved profile/server prefilled). The legacy desktop-monorepo Android app did not have this standalone 2.0.0 constraint.
 - Whole-database encryption is not used; sensitive user-specific metadata fields are AES-GCM encrypted, while display/query fields (titles, years, types) remain in the private app database.
+- The legacy WebView remote-only assets and `MainActivity` remote mode from the 2.0.0 repository were preserved as-is to avoid regressing standalone remote-only behavior; the new offline-first Home/Offline/Offline Storage/library features are implemented in the primary Jetpack Compose 2.0.0 launcher.
 - Android scoped storage prevents automatic reading of arbitrary public folders or another server's filesystem; SAF grants or app-private media folders are required for local files. A local Emby server's on-device media directories still need SAF/app-accessible access.
 - SAF tree permission revocation is detected on scan/playback; indexed entries are retained until access is restored.
 - Matching uses filename/path/episode/title+year heuristics because Emby item IDs are not embedded in local filenames; ambiguous matches remain unmarked.
