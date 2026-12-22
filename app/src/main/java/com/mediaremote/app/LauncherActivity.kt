@@ -110,6 +110,7 @@ import com.mediaremote.app.ui.design.EmbyTopBar
 import com.mediaremote.app.ui.theme.GlassLevel
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
+import com.mediaremote.app.ui.design.HorizontalVideosFab
 import com.mediaremote.app.ui.design.ShortsFab
 import com.mediaremote.app.ui.theme.EmbyDesign
 import com.mediaremote.app.ui.theme.EmbyLauncherTheme
@@ -143,6 +144,7 @@ private object Routes {
     const val CUSTOMIZE_NAVIGATION = "customize-navigation"
     const val SEARCH = "search"
     const val SHORTS = "shorts"
+    const val HORIZONTAL = "horizontal"
     const val OFFLINE = "offline"
     const val DETAILS_PATTERN = "details/{itemId}"
     const val LIBRARY_PATTERN = "library/{viewId}?title={title}&collectionType={collectionType}"
@@ -587,6 +589,7 @@ private fun LauncherScaffold(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val shortsSettings by launcher.shortsSettings.collectAsStateWithLifecycle()
+    val shortIndexState by launcher.shortsRepositoryState.collectAsStateWithLifecycle()
     val navViewModel: NavigationViewModel = appViewModel { NavigationViewModel(it.repository, it.preferences) }
     val navState by navViewModel.state.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -598,7 +601,7 @@ private fun LauncherScaffold(
         navViewModel.loadLibraries(force = true)
     }
 
-    val isShorts = currentRoute == Routes.SHORTS
+    val isShorts = currentRoute == Routes.SHORTS || currentRoute == Routes.HORIZONTAL
     val navItems = remember(navState.visible, currentRoute, backStackEntry) {
         navState.visible.map { entry ->
             EmbyNavItem(
@@ -653,6 +656,7 @@ private fun LauncherScaffold(
         navController.navigate(Routes.CUSTOMIZE_NAVIGATION) { launchSingleTop = true }
     }
     val openShorts: () -> Unit = { navController.navigate(Routes.SHORTS) { launchSingleTop = true } }
+    val openHorizontal: () -> Unit = { navController.navigate(Routes.HORIZONTAL) { launchSingleTop = true } }
     val play: (String, List<String>, String) -> Unit = { itemId, queue, title ->
         startPlayback(context, itemId, queue, title)
     }
@@ -825,6 +829,18 @@ private fun LauncherScaffold(
                                     onExit = onBack
                                 )
                             }
+                            composable(Routes.HORIZONTAL) {
+                                val landscapeViewModel: ShortsViewModel =
+                                    appViewModel(key = "shorts-horizontal") { ShortsViewModel(it, initialLandscape = true) }
+                                ShortsScreen(
+                                    viewModel = landscapeViewModel,
+                                    session = session,
+                                    onOpenDetails = openDetails,
+                                    onOpenLibraries = openLibraries,
+                                    onExit = onBack,
+                                    landscapeOnly = true
+                                )
+                            }
                             composable(
                                 route = Routes.DETAILS_PATTERN,
                                 arguments = listOf(navArgument("itemId") { type = NavType.StringType })
@@ -876,16 +892,26 @@ private fun LauncherScaffold(
                 )
             }
             if (showShortsFab) {
-                ShortsFab(
-                    onClick = openShorts,
+                Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
                         .padding(
                             end = 16.dp,
                             bottom = if (showNavBar) 82.dp else 18.dp
-                        )
-                )
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HorizontalVideosFab(
+                        onClick = openHorizontal,
+                        hasContent = shortIndexState.landscapeCount > 0
+                    )
+                    ShortsFab(
+                        onClick = openShorts,
+                        hasContent = shortIndexState.detectedCount > 0
+                    )
+                }
             }
         }
     }
@@ -920,6 +946,7 @@ private fun topBarTitle(route: String?, entry: NavBackStackEntry?): String = whe
     Routes.CUSTOMIZE_NAVIGATION -> "Customize Navigation"
     Routes.SEARCH -> "Search"
     Routes.SHORTS -> "Shorts"
+    Routes.HORIZONTAL -> "Horizontal Videos"
     Routes.OFFLINE -> "Offline"
     Routes.DETAILS_PATTERN -> "Details"
     Routes.LIBRARY_PATTERN -> entry?.arguments?.getString("title").orEmpty().ifBlank { "Library" }

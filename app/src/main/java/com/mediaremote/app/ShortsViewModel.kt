@@ -63,14 +63,20 @@ data class ShortsUiState(
  *    previous Short immediately on page change, and prefetches the next one;
  *  - forwards lifecycle and user controls to the Media3 controller.
  */
-class ShortsViewModel(private val container: AppContainer) : ViewModel() {
+class ShortsViewModel(
+    private val container: AppContainer,
+    initialLandscape: Boolean = false
+) : ViewModel() {
     private val embyRepository = container.repository
     private val shortsRepository = container.shortsRepository
     private val preferences = container.preferences
     private val appContext = container.applicationContext
 
     private val _state = MutableStateFlow(
-        ShortsUiState(autoDetect = preferences.shortsSettings.value.autoDetect)
+        ShortsUiState(
+            autoDetect = preferences.shortsSettings.value.autoDetect,
+            landscapeMode = initialLandscape
+        )
     )
     val state: StateFlow<ShortsUiState> = _state.asStateFlow()
 
@@ -420,9 +426,8 @@ class ShortsViewModel(private val container: AppContainer) : ViewModel() {
     private fun applyRepositoryState(repoState: ShortsRepositoryState) {
         val sorted = ShortsFeedSorter.sort(repoState.shorts, feedOrder)
         landscapeItems = ShortsFeedSorter.sortLandscape(
-            repoState.shorts,
-            preferences.landscapeAspectRatioThreshold,
-            preferences.landscapeMaxDurationSeconds
+            repoState.allVideos.ifEmpty { repoState.shorts },
+            preferences.landscapeAspectRatioThreshold
         )
         if (sorted.isEmpty()) {
             if (controller?.state?.value?.activeItemId != null) {

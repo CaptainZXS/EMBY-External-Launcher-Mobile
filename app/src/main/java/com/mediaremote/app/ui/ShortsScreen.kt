@@ -136,7 +136,8 @@ fun ShortsScreen(
     session: SessionState.Active,
     onOpenDetails: (String) -> Unit,
     onOpenLibraries: () -> Unit,
-    onExit: () -> Unit
+    onExit: () -> Unit,
+    landscapeOnly: Boolean = false
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -208,7 +209,7 @@ fun ShortsScreen(
     }
 
     BackHandler(onBack = {
-        if (state.landscapeMode) viewModel.setLandscapeMode(false) else onExit()
+        if (state.landscapeMode && !landscapeOnly) viewModel.setLandscapeMode(false) else onExit()
     })
 
     BoxWithConstraints(
@@ -218,15 +219,27 @@ fun ShortsScreen(
     ) {
         val wide = maxWidth >= 600.dp
         if (state.landscapeMode) {
-            ShortsLandscapeFeed(
-                state = state,
-                viewModel = viewModel,
-                session = session,
-                playerView = playerView,
-                onExitToPortrait = { viewModel.setLandscapeMode(false) },
-                onOpenDetails = onOpenDetails,
-                onOpenLibraries = onOpenLibraries
-            )
+            if (state.landscapeItems.isEmpty()) {
+                ShortsEmptyOrScanningState(
+                    state = state,
+                    onExit = onExit,
+                    onRescan = { viewModel.rescan() },
+                    onOpenLibraries = onOpenLibraries,
+                    landscape = true
+                )
+            } else {
+                ShortsLandscapeFeed(
+                    state = state,
+                    viewModel = viewModel,
+                    session = session,
+                    playerView = playerView,
+                    onBack = if (landscapeOnly) onExit else { { viewModel.setLandscapeMode(false) } },
+                    backLabel = if (landscapeOnly) "Back" else "Back to portraits",
+                    backContentDescription = if (landscapeOnly) "Close horizontal videos" else "Back to portraits",
+                    onOpenDetails = onOpenDetails,
+                    onOpenLibraries = onOpenLibraries
+                )
+            }
         } else if (state.items.isEmpty()) {
             ShortsEmptyOrScanningState(
                 state = state,
@@ -923,7 +936,8 @@ private fun ShortsEmptyOrScanningState(
     state: ShortsUiState,
     onExit: () -> Unit,
     onRescan: () -> Unit,
-    onOpenLibraries: () -> Unit
+    onOpenLibraries: () -> Unit,
+    landscape: Boolean = false
 ) {
     Box(
         modifier = Modifier
@@ -942,12 +956,12 @@ private fun ShortsEmptyOrScanningState(
             IconButton(onClick = onExit) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = "Close Shorts",
+                    contentDescription = if (landscape) "Close horizontal videos" else "Close Shorts",
                     tint = EmbyDesign.colors.textPrimary
                 )
             }
             Text(
-                text = "Shorts",
+                text = if (landscape) "Horizontal Videos" else "Shorts",
                 style = MaterialTheme.typography.titleMedium,
                 color = EmbyDesign.colors.textPrimary
             )
@@ -969,9 +983,10 @@ private fun ShortsEmptyOrScanningState(
                 Spacer(Modifier.height(16.dp))
                 Text(
                     text = if (!state.loaded) {
-                        "Loading your Shorts index…"
+                        if (landscape) "Loading your video index…" else "Loading your Shorts index…"
                     } else {
-                        "Scanning Emby libraries for portrait videos…"
+                        if (landscape) "Scanning Emby libraries for landscape videos…"
+                        else "Scanning Emby libraries for portrait videos…"
                     },
                     style = MaterialTheme.typography.titleMedium,
                     color = EmbyDesign.colors.textPrimary,
@@ -989,7 +1004,11 @@ private fun ShortsEmptyOrScanningState(
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Shorts are detected from real video-stream dimensions — landscape videos and videos longer than the configured limit are excluded.",
+                    text = if (landscape) {
+                        "Horizontal videos are detected from real video-stream dimensions — portrait and square videos are excluded."
+                    } else {
+                        "Shorts are detected from real video-stream dimensions — landscape videos and videos longer than the configured limit are excluded."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = EmbyDesign.colors.textMuted,
                     textAlign = TextAlign.Center
@@ -1003,14 +1022,14 @@ private fun ShortsEmptyOrScanningState(
                 }
             } else {
                 Icon(
-                    imageVector = Icons.Rounded.SmartDisplay,
+                    imageVector = if (landscape) Icons.Rounded.VideoLibrary else Icons.Rounded.SmartDisplay,
                     contentDescription = null,
                     tint = EmbyDesign.colors.textMuted,
                     modifier = Modifier.size(52.dp)
                 )
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    text = "No Shorts detected yet",
+                    text = if (landscape) "No horizontal videos detected yet" else "No Shorts detected yet",
                     style = MaterialTheme.typography.headlineSmall,
                     color = EmbyDesign.colors.textPrimary,
                     textAlign = TextAlign.Center
@@ -1018,18 +1037,22 @@ private fun ShortsEmptyOrScanningState(
                 Spacer(Modifier.height(8.dp))
                 val message = when (state.scanStatus) {
                     ShortsScanStatus.COMPLETE ->
-                        "The last library scan found no portrait videos within the Shorts limits."
+                        if (landscape) "The last library scan found no landscape videos."
+                        else "The last library scan found no portrait videos within the Shorts limits."
                     ShortsScanStatus.PARTIAL,
                     ShortsScanStatus.FAILED,
                     ShortsScanStatus.INTERRUPTED ->
                         state.scanError.ifBlank {
-                            "The last scan did not finish. Rescan to update the Shorts index."
+                            if (landscape) "The last scan did not finish. Rescan to update the video index."
+                            else "The last scan did not finish. Rescan to update the Shorts index."
                         }
                     ShortsScanStatus.CANCELLED ->
-                        "The last scan was cancelled. Rescan to look for Shorts."
+                        if (landscape) "The last scan was cancelled. Rescan to look for horizontal videos."
+                        else "The last scan was cancelled. Rescan to look for Shorts."
                     ShortsScanStatus.NEVER,
                     ShortsScanStatus.SCANNING ->
-                        "Run a scan to find portrait-oriented videos in your Emby libraries."
+                        if (landscape) "Run a scan to find landscape-oriented videos in your Emby libraries."
+                        else "Run a scan to find portrait-oriented videos in your Emby libraries."
                 }
                 Text(
                     text = message,
@@ -1039,7 +1062,11 @@ private fun ShortsEmptyOrScanningState(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Videos are classified from their real stream dimensions. Landscape videos and videos longer than ${formatShortDuration(state.maxDurationSeconds.toDouble())} are excluded.",
+                    text = if (landscape) {
+                        "Videos are classified from their real stream dimensions. Landscape videos (width > height), including 1080p, 720p and 480p, are included."
+                    } else {
+                        "Videos are classified from their real stream dimensions. Landscape videos and videos longer than ${formatShortDuration(state.maxDurationSeconds.toDouble())} are excluded."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = EmbyDesign.colors.textMuted,
                     textAlign = TextAlign.Center
@@ -1175,7 +1202,9 @@ private fun ShortsLandscapeFeed(
     viewModel: ShortsViewModel,
     session: SessionState.Active,
     playerView: PlayerView,
-    onExitToPortrait: () -> Unit,
+    onBack: () -> Unit,
+    backLabel: String,
+    backContentDescription: String,
     onOpenDetails: (String) -> Unit,
     onOpenLibraries: () -> Unit
 ) {
@@ -1325,7 +1354,8 @@ private fun ShortsLandscapeFeed(
                     state = state,
                     onReplay = { scope.launch { pagerState.scrollToPage(0) } },
                     onRescan = { viewModel.rescan() },
-                    onBackToPortraits = { viewModel.setLandscapeMode(false) }
+                    onBack = onBack,
+                    backLabel = backLabel
                 )
             }
         }
@@ -1342,7 +1372,8 @@ private fun ShortsLandscapeFeed(
                 state = state,
                 currentIndex = currentPage,
                 showingEnd = showingEnd,
-                onExitToPortrait = onExitToPortrait,
+                onBack = onBack,
+                backContentDescription = backContentDescription,
                 onRescan = { viewModel.rescan() }
             )
         }
@@ -1543,7 +1574,8 @@ private fun ShortsLandscapeTopBar(
     state: ShortsUiState,
     currentIndex: Int,
     showingEnd: Boolean,
-    onExitToPortrait: () -> Unit,
+    onBack: () -> Unit,
+    backContentDescription: String,
     onRescan: () -> Unit
 ) {
     Row(
@@ -1559,10 +1591,10 @@ private fun ShortsLandscapeTopBar(
             .padding(start = 4.dp, end = 6.dp, top = 8.dp, bottom = 22.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = onExitToPortrait) {
+        IconButton(onClick = onBack) {
             Icon(
                 imageVector = Icons.Rounded.ArrowBack,
-                contentDescription = "Back to portraits",
+                contentDescription = backContentDescription,
                 tint = Color.White
             )
         }
@@ -1576,7 +1608,7 @@ private fun ShortsLandscapeTopBar(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "Landscape Video",
+                    text = "Horizontal Videos",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White
@@ -1634,7 +1666,8 @@ private fun ShortsLandscapeEndPage(
     state: ShortsUiState,
     onReplay: () -> Unit,
     onRescan: () -> Unit,
-    onBackToPortraits: () -> Unit
+    onBack: () -> Unit,
+    backLabel: String
 ) {
     Box(
         modifier = Modifier
@@ -1696,12 +1729,6 @@ private fun ShortsLandscapeEndPage(
                 )
             }
             Spacer(Modifier.height(20.dp))
-            ShortsActionButton(
-                icon = Icons.Rounded.Tv,
-                label = "Back to portraits",
-                onClick = onBackToPortraits
-            )
-            Spacer(Modifier.height(10.dp))
             EmbyPrimaryButton(
                 text = "Replay from the start",
                 onClick = onReplay,
@@ -1717,10 +1744,11 @@ private fun ShortsLandscapeEndPage(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
-            ShortsActionButton(
+            EmbySecondaryButton(
+                text = backLabel,
+                onClick = onBack,
                 icon = Icons.Rounded.ArrowBack,
-                label = "Back to portraits",
-                onClick = onBackToPortraits
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }

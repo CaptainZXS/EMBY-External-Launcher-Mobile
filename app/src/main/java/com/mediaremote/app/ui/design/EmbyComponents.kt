@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SettingsRemote
-import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +50,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.mediaremote.app.R
 import com.mediaremote.app.ui.theme.EmbyDesign
 import com.mediaremote.app.ui.theme.GlassLevel
 
@@ -732,40 +733,98 @@ private fun NavBarItem(
 
 /**
  * Floating Shorts action shown above the bottom navigation toward the
- * bottom-right. Compact, recognizable and glass-matte; never a permanent
- * bottom-bar item.
+ * bottom-right. Compact, single-pill glass-matte button (never full width)
+ * with a recognizable vertical short-form video icon and a small status dot.
  */
 @Composable
 fun ShortsFab(
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    hasContent: Boolean = false
+) {
+    HomeMediaPillButton(
+        label = "Shorts",
+        iconRes = R.drawable.ic_shorts_vertical,
+        onClick = onClick,
+        onClickLabel = "Open Shorts",
+        showIndicator = true,
+        indicatorActive = hasContent,
+        modifier = modifier
+    )
+}
+
+/**
+ * Compact floating action that opens the horizontal landscape video feed.
+ * Sits beside [ShortsFab] with the same glass-matte pill language and a
+ * landscape-video icon; never stretches across the screen.
+ */
+@Composable
+fun HorizontalVideosFab(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    hasContent: Boolean = false
+) {
+    HomeMediaPillButton(
+        label = "Horizontal",
+        iconRes = R.drawable.ic_horizontal_video,
+        onClick = onClick,
+        onClickLabel = "Open horizontal videos",
+        showIndicator = true,
+        indicatorActive = hasContent,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun HomeMediaPillButton(
+    label: String,
+    iconRes: Int,
+    onClick: () -> Unit,
+    onClickLabel: String,
+    showIndicator: Boolean,
+    indicatorActive: Boolean,
     modifier: Modifier = Modifier
 ) {
     GlassSurface(
         modifier = modifier,
         level = GlassLevel.FAB,
-        shape = RoundedCornerShape(EmbyDesign.radius.lg),
+        shape = RoundedCornerShape(EmbyDesign.radius.pill),
         onClick = onClick,
-        onClickLabel = "Open Shorts"
+        onClickLabel = onClickLabel
     ) {
         Row(
             modifier = Modifier
-                .height(EmbyDesign.sizes.fabSize)
-                .padding(horizontal = 14.dp),
+                .height(42.dp)
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Rounded.SmartDisplay,
+                painter = painterResource(iconRes),
                 contentDescription = null,
                 tint = EmbyDesign.colors.accentBright,
-                modifier = Modifier.size(21.dp)
+                modifier = Modifier.size(20.dp)
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                text = "Shorts",
-                style = MaterialTheme.typography.labelLarge,
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
                 color = EmbyDesign.colors.textPrimary,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
+            if (showIndicator) {
+                Spacer(Modifier.width(7.dp))
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (indicatorActive) EmbyDesign.colors.accent
+                            else EmbyDesign.colors.textMuted.copy(alpha = 0.55f)
+                        )
+                )
+            }
         }
     }
 }

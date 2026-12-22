@@ -33,7 +33,14 @@ class RepositoryShortsMediaSource(
 data class ShortsRepositoryState(
     val loaded: Boolean = false,
     val ownerKey: String = "",
+    /** Portrait short-form entries used by the vertical Shorts feed. */
     val shorts: List<ShortsIndexEntry> = emptyList(),
+    /**
+     * Every persisted video entry (portrait and landscape), with the real
+     * width/height/duration metadata from Emby. The horizontal video feed
+     * filters this list independently from the vertical Shorts feed.
+     */
+    val allVideos: List<ShortsIndexEntry> = emptyList(),
     val scanning: Boolean = false,
     val progress: ShortsScanProgress = ShortsScanProgress(),
     val scanStatus: ShortsScanStatus = ShortsScanStatus.NEVER,
@@ -45,6 +52,13 @@ data class ShortsRepositoryState(
     val lastScanItems: Int = 0
 ) {
     val detectedCount: Int get() = shorts.size
+    /** Number of indexed entries with real landscape dimensions (width > height). */
+    val landscapeCount: Int
+        get() = allVideos.count { entry ->
+            val width = entry.width ?: return@count false
+            val height = entry.height ?: return@count false
+            width > height
+        }
 }
 
 /**
@@ -284,11 +298,12 @@ class ShortsRepository(
 
     /** Load persisted entries and metadata into [state]. Runs on IO. */
     private fun loadStateLocked() {
-        val entries = try {
-            store.entries().filter { it.isShort }
+        val allVideos = try {
+            store.entries()
         } catch (_: Exception) {
             emptyList()
         }
+        val entries = allVideos.filter { it.isShort }
         val meta = try {
             store.readMeta()
         } catch (_: Exception) {
@@ -315,6 +330,7 @@ class ShortsRepository(
             loaded = true,
             ownerKey = meta[ShortsMetaKeys.OWNER_KEY].orEmpty(),
             shorts = entries,
+            allVideos = allVideos,
             scanStatus = status,
             scanError = scanError,
             lastSuccessfulScanAt = meta[ShortsMetaKeys.LAST_SUCCESSFUL_SCAN_AT]?.toLongOrNull() ?: 0L,

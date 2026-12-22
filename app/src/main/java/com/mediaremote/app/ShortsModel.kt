@@ -45,7 +45,7 @@ object ShortsClassifier {
     /** Landscape videos use a more generous duration limit: they are watched as
      * landscape shorts, not full-length movies. */
     const val LANDSCAPE_DEFAULT_MAX_DURATION_SECONDS = 1800
-    const val LANDSCAPE_DEFAULT_ASPECT_RATIO_THRESHOLD = 1.5
+    const val LANDSCAPE_DEFAULT_ASPECT_RATIO_THRESHOLD = 1.0
     const val MIN_ASPECT_RATIO_THRESHOLD = 1.0
     const val MAX_ASPECT_RATIO_THRESHOLD = 4.0
     const val MIN_MAX_DURATION_SECONDS = 5
@@ -546,29 +546,26 @@ object ShortsFeedSorter {
         entry.item.dateCreated.ifBlank { entry.item.premiereDate }.ifBlank { entry.item.endDate }
 
     /**
-     * Sorts indexed entries as landscape video candidates: width > height with
-     * width / height at least [aspectRatioThreshold] and a known duration
-     * within [maxDurationSeconds], sorted by most recently indexed first.
-     * Entries are filtered from the full index at read time so the portrait
-     * Shorts feed is unaffected by landscape classification thresholds.
+     * Sorts indexed entries as horizontal video candidates: every entry with
+     * real width/height metadata where width > height (landscape orientation),
+     * sorted by most recently indexed first. Videos are identified from the
+     * actual Emby stream dimensions, so 1080p, 720p, 480p and other landscape
+     * resolutions are all included. Portrait Shorts are never returned here,
+     * keeping the horizontal feed separate from the vertical Shorts feed.
      */
     fun sortLandscape(
         entries: List<ShortsIndexEntry>,
-        aspectRatioThreshold: Double = ShortsClassifier.LANDSCAPE_DEFAULT_ASPECT_RATIO_THRESHOLD,
-        maxDurationSeconds: Int = ShortsClassifier.LANDSCAPE_DEFAULT_MAX_DURATION_SECONDS
+        aspectRatioThreshold: Double = ShortsClassifier.LANDSCAPE_DEFAULT_ASPECT_RATIO_THRESHOLD
     ): List<ShortsIndexEntry> {
         val threshold = ShortsClassifier.normalizeAspectThreshold(aspectRatioThreshold)
-        val maxDuration = ShortsClassifier.normalizeMaxDurationSeconds(maxDurationSeconds)
         return entries
             .filter { entry ->
                 val width = entry.width ?: return@filter false
                 val height = entry.height ?: return@filter false
-                val duration = entry.durationSeconds ?: return@filter false
                 width > height &&
-                    width.toDouble() / height >= threshold &&
-                    duration > 0.0 &&
-                    duration <= maxDuration
+                    width.toDouble() / height + 1e-9 >= threshold
             }
+            .distinctBy { it.item.id }
             .sortedWith(compareByDescending<ShortsIndexEntry> { it.indexedAt }.thenBy { it.item.id })
     }
 

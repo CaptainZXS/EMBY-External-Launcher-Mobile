@@ -441,7 +441,7 @@ fun SettingsScreen(
         SettingsCard {
             ToggleRow(
                 title = "Show Shorts button",
-                subtitle = "Show the floating Shorts button above the navigation bar. Shorts stays out of the permanent bottom bar.",
+                subtitle = "Show the floating Shorts and Horizontal Video buttons above the navigation bar. Neither is a permanent bottom-bar item.",
                 checked = shorts.showInNavigation,
                 onCheckedChange = { viewModel.setShortsShowInNavigation(it) }
             )

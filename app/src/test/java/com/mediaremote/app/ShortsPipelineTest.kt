@@ -366,6 +366,84 @@ class ShortsPipelineTest {
     }
 
     @Test
+    fun landscapeFeedIncludesStandardLandscapeResolutionsAndExcludesPortrait() {
+        fun entry(id: String, width: Int, height: Int, isShort: Boolean = false) = ShortsIndexEntry(
+            item = item(videoJson(id)),
+            libraryId = "lib",
+            libraryName = "Lib",
+            sourceFingerprint = "fp",
+            metadataResolved = true,
+            width = width,
+            height = height,
+            aspectRatio = if (isShort) height.toDouble() / width else width.toDouble() / height,
+            durationSeconds = 600.0,
+            isShort = isShort,
+            reason = if (isShort) ShortsReasons.PORTRAIT_SHORT else ShortsReasons.LANDSCAPE_OR_WIDE,
+            indexedAt = 1L
+        )
+        val entries = listOf(
+            entry("1080p", 1920, 1080),
+            entry("720p", 1280, 720),
+            entry("480p", 854, 480),
+            entry("480p-43", 640, 480),
+            entry("portrait", 1080, 1920, isShort = true),
+            entry("square", 1080, 1080)
+        )
+        val landscape = ShortsFeedSorter.sortLandscape(entries)
+        assertEquals(setOf("1080p", "720p", "480p", "480p-43"), landscape.map { it.item.id }.toSet())
+        // Vertical Shorts sorter keeps only portrait Shorts, independent from landscape.
+        val portrait = ShortsFeedSorter.sort(entries)
+        assertEquals(listOf("portrait"), portrait.map { it.item.id })
+    }
+
+    @Test
+    fun landscapeFeedSurvivesLongerVideoDurations() {
+        val long = ShortsIndexEntry(
+            item = item(videoJson("movie", durationSeconds = 7200.0)),
+            libraryId = "lib",
+            libraryName = "Movies",
+            sourceFingerprint = "fp",
+            metadataResolved = true,
+            width = 1920,
+            height = 1080,
+            aspectRatio = 1920.0 / 1080.0,
+            durationSeconds = 7200.0,
+            isShort = false,
+            reason = ShortsReasons.LANDSCAPE_OR_WIDE,
+            indexedAt = 1L
+        )
+        assertEquals(listOf("movie"), ShortsFeedSorter.sortLandscape(listOf(long)).map { it.item.id })
+    }
+
+    @Test
+    fun scannerPersistsLandscapeVideosForHorizontalFeedWhileCountingOnlyPortraitShorts() = runTest {
+        val source = FakeSource(
+            libraries = listOf(library("movies", "Movies")),
+            itemsByLibrary = mapOf(
+                "movies" to listOf(
+                    item(videoJson("portrait", streamWidth = 1080, streamHeight = 1920, durationSeconds = 45.0)),
+                    item(videoJson("hd", streamWidth = 1920, streamHeight = 1080, durationSeconds = 60.0)),
+                    item(videoJson("hd720", streamWidth = 1280, streamHeight = 720, durationSeconds = 60.0)),
+                    item(videoJson("sd480", streamWidth = 854, streamHeight = 480, durationSeconds = 60.0))
+                )
+            )
+        )
+        val store = InMemoryShortsIndexStore()
+        val report = scanner(source, store).scan("owner", ShortsScanConfig(pageSize = 20))
+
+        assertTrue(report.completed)
+        assertEquals(1, report.detectedShorts)
+        assertEquals(4, store.entries().size)
+        val all = store.entries()
+        assertEquals(
+            setOf("hd", "hd720", "sd480"),
+            ShortsFeedSorter.sortLandscape(all).map { it.item.id }.toSet()
+        )
+        assertEquals(listOf("portrait"), ShortsFeedSorter.sort(all).map { it.item.id })
+        assertEquals(3, ShortsRepositoryState(loaded = true, allVideos = all, shorts = all.filter { it.isShort }).landscapeCount)
+    }
+
+    @Test
     fun feedPositionIsPreservedAcrossUpdates() {
         val entries = listOf("a", "b", "c").map { id ->
             ShortsIndexEntry(

@@ -43,6 +43,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     /** Persisted Shorts settings; drives navigation visibility without waiting for Settings. */
     val shortsSettings: StateFlow<ShortsSettings> = preferences.shortsSettings
 
+    /** Real indexed content counts used by the floating Home feed buttons. */
+    val shortsRepositoryState: StateFlow<ShortsRepositoryState> = shortsRepository.state
+
     private val _auth = MutableStateFlow(AuthUiState())
     val auth: StateFlow<AuthUiState> = _auth.asStateFlow()
 
