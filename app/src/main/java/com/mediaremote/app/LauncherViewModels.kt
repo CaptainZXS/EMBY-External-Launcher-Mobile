@@ -1796,6 +1796,16 @@ class SettingsViewModel(
         shortsRepository.requestScan(force = false)
     }
 
+    fun setShortsHoldToSeek2x(enabled: Boolean) {
+        preferences.setShortsHoldToSeek2x(enabled)
+        _state.value = _state.value.copy(shorts = preferences.shortsSettings.value)
+    }
+
+    fun setShortsHoldToSeekSpeed(speed: Float) {
+        preferences.setShortsHoldToSeekSpeed(speed)
+        _state.value = _state.value.copy(shorts = preferences.shortsSettings.value)
+    }
+
     /** Manual rescan: re-evaluate every indexed item and refresh the feed. */
     fun rescanShorts() {
         if (_state.value.shortsScanning) {

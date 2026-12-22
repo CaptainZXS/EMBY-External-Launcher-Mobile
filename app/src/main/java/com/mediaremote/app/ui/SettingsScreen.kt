@@ -73,6 +73,7 @@ import com.mediaremote.app.EmbyProfile
 import com.mediaremote.app.LauncherViewModel
 import com.mediaremote.app.SessionState
 import com.mediaremote.app.SettingsViewModel
+import com.mediaremote.app.ShortsSettings
 import com.mediaremote.app.ShortsScanStatus
 import com.mediaremote.app.ui.design.EmbyChip
 import com.mediaremote.app.ui.design.EmbyGlassPillButton
@@ -511,6 +512,31 @@ fun SettingsScreen(
                             label = label,
                             selected = kotlin.math.abs(shorts.aspectRatioThreshold - threshold) < 0.005,
                             onClick = { viewModel.setShortsAspectRatioThreshold(threshold) }
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 8.dp))
+            ToggleRow(
+                title = "Hold to seek at 2x",
+                subtitle = "Press and hold on the Shorts or Horizontal video feed to fast-forward at the selected speed. Release to resume normal speed.",
+                checked = shorts.holdToSeek2x,
+                onCheckedChange = { viewModel.setShortsHoldToSeek2x(it) }
+            )
+            if (shorts.holdToSeek2x) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ShortsSettings.HOLD_TO_SEEK_SPEED_PRESETS.forEach { speed ->
+                        val label = if (speed % 1f == 0f) "${speed.toInt()}×" else "${speed}×"
+                        ShortsPresetChip(
+                            label = label,
+                            selected = kotlin.math.abs(shorts.holdToSeekSpeed - speed) < 0.01f,
+                            onClick = { viewModel.setShortsHoldToSeekSpeed(speed) }
                         )
                     }
                 }

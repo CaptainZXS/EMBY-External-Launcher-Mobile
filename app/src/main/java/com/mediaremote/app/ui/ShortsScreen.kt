@@ -379,8 +379,15 @@ private fun ShortsFeed(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { controlsVisible = !controlsVisible })
+            .pointerInput(viewModel) {
+                detectTapGestures(
+                    onTap = { controlsVisible = !controlsVisible },
+                    onLongPress = { viewModel.beginHoldToSeek2x() },
+                    onPress = {
+                        tryAwaitRelease()
+                        viewModel.endHoldToSeek2x()
+                    }
+                )
             }
     ) {
         // Single shared player surface behind the pager. Page backdrops are
@@ -422,6 +429,32 @@ private fun ShortsFeed(
                     onRescan = { viewModel.rescan() },
                     onOpenLibraries = onOpenLibraries
                 )
+            }
+        }
+
+        if (player.fastForwarding) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0x99000000))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = EmbyDesign.colors.accentBright,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = formatHoldSpeed(player.fastForwardSpeed),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White
+                    )
+                }
             }
         }
 
@@ -1313,8 +1346,15 @@ private fun ShortsLandscapeFeed(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { controlsVisible = !controlsVisible })
+            .pointerInput(viewModel) {
+                detectTapGestures(
+                    onTap = { controlsVisible = !controlsVisible },
+                    onLongPress = { viewModel.beginHoldToSeek2x() },
+                    onPress = {
+                        tryAwaitRelease()
+                        viewModel.endHoldToSeek2x()
+                    }
+                )
             }
     ) {
         // Single shared player surface behind the horizontal pager. Page
@@ -1357,6 +1397,32 @@ private fun ShortsLandscapeFeed(
                     onBack = onBack,
                     backLabel = backLabel
                 )
+            }
+        }
+
+        if (player.fastForwarding) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0x99000000))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = EmbyDesign.colors.accentBright,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = formatHoldSpeed(player.fastForwardSpeed),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White
+                    )
+                }
             }
         }
 
@@ -1788,6 +1854,12 @@ private fun formatPlaybackMillis(ms: Long): String {
     } else {
         String.format(Locale.US, "%d:%02d", minutes, seconds)
     }
+}
+
+private fun formatHoldSpeed(speed: Float): String {
+    val safe = if (speed.isFinite() && speed > 1f) speed else 2f
+    return if (safe % 1f == 0f) "${safe.toInt()}× speed"
+    else String.format(Locale.US, "%.1f× speed", safe)
 }
 
 private fun Context.findActivity(): Activity? {

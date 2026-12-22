@@ -732,9 +732,9 @@ private fun NavBarItem(
 }
 
 /**
- * Floating Shorts action shown above the bottom navigation toward the
- * bottom-right. Compact, single-pill glass-matte button (never full width)
- * with a recognizable vertical short-form video icon and a small status dot.
+ * Circular floating Shorts action shown above the bottom navigation toward the
+ * bottom-right. Compact glass-matte circle with a vertical short-form video
+ * icon and a small status dot; never a full-width or wide pill.
  */
 @Composable
 fun ShortsFab(
@@ -742,21 +742,19 @@ fun ShortsFab(
     modifier: Modifier = Modifier,
     hasContent: Boolean = false
 ) {
-    HomeMediaPillButton(
-        label = "Shorts",
+    HomeMediaCircleButton(
         iconRes = R.drawable.ic_shorts_vertical,
         onClick = onClick,
-        onClickLabel = "Open Shorts",
-        showIndicator = true,
+        onClickLabel = "Open vertical Shorts",
         indicatorActive = hasContent,
         modifier = modifier
     )
 }
 
 /**
- * Compact floating action that opens the horizontal landscape video feed.
- * Sits beside [ShortsFab] with the same glass-matte pill language and a
- * landscape-video icon; never stretches across the screen.
+ * Circular floating action that opens the horizontal landscape video feed.
+ * Sits beside [ShortsFab] with the same glass-matte circle language and a
+ * landscape-video icon.
  */
 @Composable
 fun HorizontalVideosFab(
@@ -764,67 +762,51 @@ fun HorizontalVideosFab(
     modifier: Modifier = Modifier,
     hasContent: Boolean = false
 ) {
-    HomeMediaPillButton(
-        label = "Horizontal",
+    HomeMediaCircleButton(
         iconRes = R.drawable.ic_horizontal_video,
         onClick = onClick,
         onClickLabel = "Open horizontal videos",
-        showIndicator = true,
         indicatorActive = hasContent,
         modifier = modifier
     )
 }
 
 @Composable
-private fun HomeMediaPillButton(
-    label: String,
+private fun HomeMediaCircleButton(
     iconRes: Int,
     onClick: () -> Unit,
     onClickLabel: String,
-    showIndicator: Boolean,
     indicatorActive: Boolean,
     modifier: Modifier = Modifier
 ) {
     GlassSurface(
         modifier = modifier,
         level = GlassLevel.FAB,
-        shape = RoundedCornerShape(EmbyDesign.radius.pill),
+        shape = CircleShape,
         onClick = onClick,
         onClickLabel = onClickLabel
     ) {
-        Row(
-            modifier = Modifier
-                .height(42.dp)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier.size(48.dp),
+            contentAlignment = Alignment.Center
         ) {
             Icon(
                 painter = painterResource(iconRes),
                 contentDescription = null,
                 tint = EmbyDesign.colors.accentBright,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(26.dp)
             )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
-                color = EmbyDesign.colors.textPrimary,
-                maxLines = 1,
-                softWrap = false
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 9.dp, end = 9.dp)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (indicatorActive) EmbyDesign.colors.accent
+                        else EmbyDesign.colors.textMuted.copy(alpha = 0.55f)
+                    )
             )
-            if (showIndicator) {
-                Spacer(Modifier.width(7.dp))
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (indicatorActive) EmbyDesign.colors.accent
-                            else EmbyDesign.colors.textMuted.copy(alpha = 0.55f)
-                        )
-                )
-            }
         }
     }
 }

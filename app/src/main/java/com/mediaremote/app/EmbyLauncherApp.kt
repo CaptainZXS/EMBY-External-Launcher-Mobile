@@ -172,8 +172,21 @@ data class ShortsSettings(
     val autoDetect: Boolean = true,
     val showInNavigation: Boolean = true,
     val maxDurationSeconds: Int = ShortsClassifier.DEFAULT_MAX_DURATION_SECONDS,
-    val aspectRatioThreshold: Double = ShortsClassifier.DEFAULT_ASPECT_RATIO_THRESHOLD
-)
+    val aspectRatioThreshold: Double = ShortsClassifier.DEFAULT_ASPECT_RATIO_THRESHOLD,
+    /** Tap-and-hold in Shorts/Horizontal feeds fast-forwards at [holdToSeekSpeed]. */
+    val holdToSeek2x: Boolean = true,
+    val holdToSeekSpeed: Float = DEFAULT_HOLD_TO_SEEK_SPEED
+) {
+    companion object {
+        const val DEFAULT_HOLD_TO_SEEK_SPEED = 2f
+        val HOLD_TO_SEEK_SPEED_PRESETS = listOf(1.5f, 2f, 3f)
+
+        fun normalizeHoldToSeekSpeed(value: Float): Float {
+            if (value.isNaN() || value.isInfinite()) return DEFAULT_HOLD_TO_SEEK_SPEED
+            return value.coerceIn(1.25f, 4f)
+        }
+    }
+}
 
 /**
  * Non-secret user preferences that actually drive playback, library and home
@@ -317,6 +330,11 @@ class AppPreferences(
             aspectRatioThreshold = ShortsClassifier.normalizeAspectThreshold(
                 store.getString(KEY_SHORTS_ASPECT_THRESHOLD, null)?.toDoubleOrNull()
                     ?: ShortsClassifier.DEFAULT_ASPECT_RATIO_THRESHOLD
+            ),
+            holdToSeek2x = store.getBoolean(KEY_SHORTS_HOLD_TO_SEEK_2X, true),
+            holdToSeekSpeed = ShortsSettings.normalizeHoldToSeekSpeed(
+                store.getString(KEY_SHORTS_HOLD_TO_SEEK_SPEED, null)?.toFloatOrNull()
+                    ?: ShortsSettings.DEFAULT_HOLD_TO_SEEK_SPEED
             )
         )
     )
@@ -342,6 +360,17 @@ class AppPreferences(
         val normalized = ShortsClassifier.normalizeAspectThreshold(value)
         store.putString(KEY_SHORTS_ASPECT_THRESHOLD, normalized.toString())
         _shortsSettings.value = _shortsSettings.value.copy(aspectRatioThreshold = normalized)
+    }
+
+    fun setShortsHoldToSeek2x(enabled: Boolean) {
+        store.putBoolean(KEY_SHORTS_HOLD_TO_SEEK_2X, enabled)
+        _shortsSettings.value = _shortsSettings.value.copy(holdToSeek2x = enabled)
+    }
+
+    fun setShortsHoldToSeekSpeed(speed: Float) {
+        val normalized = ShortsSettings.normalizeHoldToSeekSpeed(speed)
+        store.putString(KEY_SHORTS_HOLD_TO_SEEK_SPEED, normalized.toString())
+        _shortsSettings.value = _shortsSettings.value.copy(holdToSeekSpeed = normalized)
     }
 
     /** Last Short the user was watching, used to restore feed position. */
@@ -401,6 +430,8 @@ class AppPreferences(
         private const val KEY_SHORTS_SHOW_IN_NAV = "shorts_show_in_navigation"
         private const val KEY_SHORTS_MAX_DURATION = "shorts_max_duration_seconds"
         private const val KEY_SHORTS_ASPECT_THRESHOLD = "shorts_aspect_ratio_threshold"
+        private const val KEY_SHORTS_HOLD_TO_SEEK_2X = "shorts_hold_to_seek_2x"
+        private const val KEY_SHORTS_HOLD_TO_SEEK_SPEED = "shorts_hold_to_seek_speed"
         private const val KEY_SHORTS_LAST_ITEM = "shorts_last_item_id"
         private const val KEY_SHORTS_LAST_LANDSCAPE_ITEM = "shorts_last_landscape_item_id"
         private const val KEY_SHORTS_LANDSCAPE_MAX_DURATION = "shorts_landscape_max_duration_seconds"

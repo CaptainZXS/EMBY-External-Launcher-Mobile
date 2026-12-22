@@ -40,6 +40,10 @@ data class ShortsPlayerState(
     val error: String? = null,
     val ended: Boolean = false,
     val durationMs: Long = 0L,
+    /** True while tap-and-hold fast-forward at 2x is active. */
+    val fastForwarding: Boolean = false,
+    /** Active hold-to-seek playback speed while [fastForwarding] is true. */
+    val fastForwardSpeed: Float = 2f,
     val playerGeneration: Int = 0
 ) {
     val showPlayControl: Boolean
@@ -94,6 +98,7 @@ class ShortsPlaybackController(
     private var lastKnownPositionMs = 0L
     private var hostPaused = false
     private var resumeAfterHostPause = false
+    private var fastForwarding = false
     private var generation = 0
 
     private val infoCache = LinkedHashMap<String, PlaybackInfoResult>()
@@ -232,6 +237,8 @@ class ShortsPlaybackController(
         cancelLoad()
         finishSession(reportStop = true)
         exo.stop()
+        exo.setPlaybackSpeed(1f)
+        fastForwarding = false
         generation++
         val requestGeneration = generation
         currentEntry = entry
@@ -252,7 +259,9 @@ class ShortsPlaybackController(
             playWhenReady = false,
             error = null,
             ended = false,
-            durationMs = entryDurationMs(entry)
+            durationMs = entryDurationMs(entry),
+            fastForwarding = false,
+            fastForwardSpeed = 1f
         )
 
         loadJob = scope.launch {
@@ -327,6 +336,7 @@ class ShortsPlaybackController(
         cancelLoad()
         stopProgressTicker()
         finishSession(reportStop = true)
+        fastForwarding = false
         generation++
         player?.let { exo ->
             try {
@@ -351,7 +361,9 @@ class ShortsPlaybackController(
             playWhenReady = false,
             error = null,
             ended = false,
-            durationMs = 0L
+            durationMs = 0L,
+            fastForwarding = false,
+            fastForwardSpeed = 1f
         )
     }
 
@@ -400,6 +412,33 @@ class ShortsPlaybackController(
         player?.volume = if (muted) 0f else 1f
         _state.value = _state.value.copy(muted = muted)
         reportProgress("VolumeChange", paused = player?.isPlaying != true)
+    }
+
+    /**
+     * Tap-and-hold fast-forward: play the active video at [speed] while the
+     * gesture is held. Only applies to an active, non-ended playback; the
+     * previous speed is restored by [endFastForward2x].
+     */
+    fun beginFastForward2x(speed: Float = FAST_FORWARD_SPEED) {
+        val exo = player ?: return
+        if (_state.value.activeItemId == null || _state.value.error != null) return
+        val applied = if (speed.isFinite() && speed > 1f) speed else FAST_FORWARD_SPEED
+        fastForwarding = true
+        exo.setPlaybackSpeed(applied)
+        _state.value = _state.value.copy(fastForwarding = true, fastForwardSpeed = applied)
+    }
+
+    /** Restore normal playback speed when the hold gesture ends. */
+    fun endFastForward2x() {
+        val wasForwarding = fastForwarding
+        fastForwarding = false
+        val exo = player
+        if (exo != null && exo.playbackParameters.speed != 1f) {
+            exo.setPlaybackSpeed(1f)
+        }
+        if (wasForwarding || _state.value.fastForwarding) {
+            _state.value = _state.value.copy(fastForwarding = false, fastForwardSpeed = 1f)
+        }
     }
 
     fun pauseForHost() {
@@ -458,6 +497,7 @@ class ShortsPlaybackController(
         cancelLoad()
         stopProgressTicker()
         finishSession(reportStop = true)
+        fastForwarding = false
         for (job in prefetchJobs.values) job.cancel()
         prefetchJobs.clear()
         infoCache.clear()
@@ -775,5 +815,6 @@ class ShortsPlaybackController(
     companion object {
         private const val MAX_PLAYBACK_INFO_CACHE = 8
         private const val PROGRESS_INTERVAL_MS = 10_000L
+        private const val FAST_FORWARD_SPEED = 2f
     }
 }

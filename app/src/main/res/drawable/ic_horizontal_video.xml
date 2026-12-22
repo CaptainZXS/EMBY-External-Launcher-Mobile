@@ -4,15 +4,21 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Landscape (16:9) video frame with play indicator. -->
+    <!-- Outer circle frame. -->
     <path
         android:fillColor="@android:color/transparent"
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="1.8"
-        android:strokeLineCap="round"
+        android:strokeWidth="1.7"
+        android:pathData="M12,2.5 C17.2467,2.5 21.5,6.7533 21.5,12 C21.5,17.2467 17.2467,21.5 12,21.5 C6.7533,21.5 2.5,17.2467 2.5,12 C2.5,6.7533 6.7533,2.5 12,2.5 Z" />
+    <!-- Horizontal landscape video frame inside the circle. -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.7"
         android:strokeLineJoin="round"
-        android:pathData="M5,5.5 L19,5.5 C20.4,5.5 21.5,6.6 21.5,8 L21.5,16 C21.5,17.4 20.4,18.5 19,18.5 L5,18.5 C3.6,18.5 2.5,17.4 2.5,16 L2.5,8 C2.5,6.6 3.6,5.5 5,5.5 Z" />
+        android:pathData="M7.3,8.7 L16.7,8.7 C17.3,8.7 17.8,9.2 17.8,9.8 L17.8,14.2 C17.8,14.8 17.3,15.3 16.7,15.3 L7.3,15.3 C6.7,15.3 6.2,14.8 6.2,14.2 L6.2,9.8 C6.2,9.2 6.7,8.7 7.3,8.7 Z" />
+    <!-- Play glyph. -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M10,8.8 L16,12 L10,15.2 Z" />
+        android:pathData="M10.6,10 L14.2,12 L10.6,14 Z" />
 </vector>
