@@ -28,9 +28,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Tune
@@ -43,6 +43,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -73,6 +75,9 @@ import com.mediaremote.app.EmbyProfile
 import com.mediaremote.app.LauncherViewModel
 import com.mediaremote.app.SessionState
 import com.mediaremote.app.SettingsViewModel
+import com.mediaremote.app.ShortsControlScale
+import com.mediaremote.app.ShortsControlSpacing
+import com.mediaremote.app.ShortsLandscapeControlsPosition
 import com.mediaremote.app.ShortsSettings
 import com.mediaremote.app.ShortsScanStatus
 import com.mediaremote.app.ui.design.EmbyChip
@@ -88,16 +93,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(coil.annotation.ExperimentalCoilApi::class)
 @Composable
 fun SettingsScreen(
     session: SessionState.Active,
     launcher: LauncherViewModel,
+    navigationViewModel: com.mediaremote.app.NavigationViewModel,
     onOpenRemote: () -> Unit,
     onOpenShorts: () -> Unit,
     onOpenCustomizeHome: () -> Unit,
-    onOpenCustomizeNavigation: () -> Unit,
     onOpenOffline: () -> Unit = {}
 ) {
     val bottomInset = LocalEmbyContentBottomInset.current
@@ -274,16 +281,9 @@ fun SettingsScreen(
             )
         }
 
-        // ------------------------------------------------------------ Navigation
-        SettingsSectionTitle("Navigation")
-        SettingsCard {
-            SettingsNavRow(
-                icon = Icons.Rounded.Menu,
-                title = "Customize Navigation",
-                subtitle = "Reorder the floating bar, show or hide destinations, and add shortcuts to your Emby libraries.",
-                onClick = onOpenCustomizeNavigation
-            )
-        }
+        // ------------------------------------------------------------ Navigation Bar
+        SettingsSectionTitle("Navigation Bar")
+        NavigationBarSettingsContent(viewModel = navigationViewModel)
 
         // ------------------------------------------------------------ Home
         SettingsSectionTitle("Home")
@@ -510,31 +510,6 @@ fun SettingsScreen(
                 }
             }
             HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 8.dp))
-            ToggleRow(
-                title = "Hold to seek at 2x",
-                subtitle = "Press and hold on the Shorts or Horizontal video feed to fast-forward at the selected speed. Release to resume normal speed.",
-                checked = shorts.holdToSeek2x,
-                onCheckedChange = { viewModel.setShortsHoldToSeek2x(it) }
-            )
-            if (shorts.holdToSeek2x) {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ShortsSettings.HOLD_TO_SEEK_SPEED_PRESETS.forEach { speed ->
-                        val label = if (speed % 1f == 0f) "${speed.toInt()}×" else "${speed}×"
-                        ShortsPresetChip(
-                            label = label,
-                            selected = kotlin.math.abs(shorts.holdToSeekSpeed - speed) < 0.01f,
-                            onClick = { viewModel.setShortsHoldToSeekSpeed(speed) }
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 8.dp))
             Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                 Text(
                     text = "Library scan",
@@ -597,6 +572,12 @@ fun SettingsScreen(
                 )
             }
         }
+
+        // ------------------------------------------------------------ Shorts Player
+        ShortsPlayerSettingsSection(
+            shorts = shorts,
+            viewModel = viewModel
+        )
 
         // ------------------------------------------------------------ Remote
         SettingsSectionTitle("Remote Control")
@@ -790,6 +771,250 @@ private fun shortsStatusLabel(state: com.mediaremote.app.SettingsUiState): Strin
 }
 
 @Composable
+private fun ShortsPlayerSettingsSection(
+    shorts: ShortsSettings,
+    viewModel: SettingsViewModel
+) {
+    SettingsSectionTitle("Shorts Player")
+    SettingsCard {
+        Text(
+            text = "Gesture controls",
+            style = MaterialTheme.typography.titleSmall,
+            color = LauncherColors.TextPrimary
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "Left edge: swipe up or down for screen brightness. Right edge: swipe up or down for media volume. Press and hold anywhere on the video for temporary speed; releasing restores the previous speed immediately. The centre of the screen and horizontal swipes keep their feed navigation.",
+            style = MaterialTheme.typography.bodySmall,
+            color = LauncherColors.TextSecondary
+        )
+        Spacer(Modifier.height(10.dp))
+        ToggleRow(
+            title = "Brightness gestures",
+            subtitle = "Swipe up/down along the left edge of the video.",
+            checked = shorts.brightnessGestureEnabled,
+            onCheckedChange = { viewModel.setShortsBrightnessGestureEnabled(it) }
+        )
+        if (shorts.brightnessGestureEnabled) {
+            GestureSensitivitySlider(
+                title = "Brightness gesture sensitivity",
+                value = shorts.brightnessSensitivity,
+                onValueChange = { viewModel.setShortsBrightnessSensitivity(it) }
+            )
+        }
+        HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 8.dp))
+        ToggleRow(
+            title = "Volume gestures",
+            subtitle = "Swipe up/down along the right edge of the video to adjust media volume.",
+            checked = shorts.volumeGestureEnabled,
+            onCheckedChange = { viewModel.setShortsVolumeGestureEnabled(it) }
+        )
+        if (shorts.volumeGestureEnabled) {
+            GestureSensitivitySlider(
+                title = "Volume gesture sensitivity",
+                value = shorts.volumeSensitivity,
+                onValueChange = { viewModel.setShortsVolumeSensitivity(it) }
+            )
+        }
+        HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 8.dp))
+        ToggleRow(
+            title = "Press and hold for temporary speed",
+            subtitle = "Hold anywhere on the video to activate the selected speed; release restores normal playback immediately.",
+            checked = shorts.holdToSeek2x,
+            onCheckedChange = { viewModel.setShortsHoldToSeek2x(it) }
+        )
+        if (shorts.holdToSeek2x) {
+            ShortsPresetGroup(title = "Temporary speed") {
+                ShortsSettings.HOLD_TO_SEEK_SPEED_PRESETS.forEach { speed ->
+                    ShortsPresetChip(
+                        label = shortsSpeedChipLabel(speed),
+                        selected = kotlin.math.abs(shorts.holdToSeekSpeed - speed) < 0.01f,
+                        onClick = { viewModel.setShortsHoldToSeekSpeed(speed) }
+                    )
+                }
+            }
+            ShortsPresetGroup(title = "Hold duration before speed activates") {
+                ShortsSettings.HOLD_TO_SEEK_DELAY_PRESETS.forEach { delayMs ->
+                    ShortsPresetChip(
+                        label = "$delayMs ms",
+                        selected = shorts.holdToSeekDelayMs == delayMs,
+                        onClick = { viewModel.setShortsHoldToSeekDelayMs(delayMs) }
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 8.dp))
+        Text(
+            text = "Appearance & controls",
+            style = MaterialTheme.typography.titleSmall,
+            color = LauncherColors.TextPrimary
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "Control the on-video action buttons, auto-hide timing, gesture feedback and landscape layout.",
+            style = MaterialTheme.typography.bodySmall,
+            color = LauncherColors.TextSecondary
+        )
+        Spacer(Modifier.height(8.dp))
+        ToggleRow(
+            title = "Show playback controls",
+            subtitle = "Show the on-video action buttons (play/pause, mute, details, libraries). The top bar and Back remain available.",
+            checked = shorts.showPlaybackControls,
+            onCheckedChange = { viewModel.setShortsShowPlaybackControls(it) }
+        )
+        HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 8.dp))
+        ToggleRow(
+            title = "Auto-hide controls",
+            subtitle = "Fade the top bar and controls during uninterrupted playback. Tap the video to show them again.",
+            checked = shorts.autoHideControls,
+            onCheckedChange = { viewModel.setShortsAutoHideControls(it) }
+        )
+        if (shorts.autoHideControls) {
+            ShortsPresetGroup(title = "Auto-hide after") {
+                ShortsSettings.CONTROLS_AUTO_HIDE_PRESETS.forEach { ms ->
+                    ShortsPresetChip(
+                        label = formatAutoHideDelay(ms),
+                        selected = kotlin.math.abs(shorts.controlsAutoHideMs - ms) < 50,
+                        onClick = { viewModel.setShortsControlsAutoHideMs(ms) }
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 8.dp))
+        ToggleRow(
+            title = "On-screen gesture indicators",
+            subtitle = "Show minimal brightness, volume and temporary playback speed indicators during gestures.",
+            checked = shorts.showGestureIndicators,
+            onCheckedChange = { viewModel.setShortsShowGestureIndicators(it) }
+        )
+        HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 8.dp))
+        ShortsPresetGroup(
+            title = "Landscape control position",
+            subtitle = "Right side keeps the compact vertical control column on the right edge by default."
+        ) {
+            ShortsLandscapeControlsPosition.values().forEach { pos ->
+                ShortsPresetChip(
+                    label = pos.label,
+                    selected = shorts.landscapeControlsPosition == pos,
+                    onClick = { viewModel.setShortsLandscapeControlsPosition(pos) }
+                )
+            }
+        }
+        ShortsPresetGroup(title = "Control size") {
+            ShortsControlScale.values().forEach { scale ->
+                ShortsPresetChip(
+                    label = scale.label,
+                    selected = shorts.controlScale == scale,
+                    onClick = { viewModel.setShortsControlScale(scale) }
+                )
+            }
+        }
+        ShortsPresetGroup(title = "Control spacing") {
+            ShortsControlSpacing.values().forEach { spacing ->
+                ShortsPresetChip(
+                    label = spacing.label,
+                    selected = shorts.controlSpacing == spacing,
+                    onClick = { viewModel.setShortsControlSpacing(spacing) }
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        EmbySecondaryButton(
+            text = "Restore default player settings",
+            onClick = { viewModel.restoreShortsPlayerDefaults() },
+            modifier = Modifier.fillMaxWidth(),
+            icon = Icons.Rounded.Restore
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Player settings save immediately and survive app restarts. Detection and library scan settings above are kept.",
+            style = MaterialTheme.typography.bodySmall,
+            color = LauncherColors.TextMuted
+        )
+    }
+}
+
+@Composable
+private fun GestureSensitivitySlider(
+    title: String,
+    value: Float,
+    onValueChange: (Float) -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = LauncherColors.TextPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "${(value * 100f).roundToInt()}%",
+                style = MaterialTheme.typography.labelMedium,
+                color = LauncherColors.Accent
+            )
+        }
+        Text(
+            text = "Lower needs a longer swipe; higher reaches full range with less finger travel.",
+            style = MaterialTheme.typography.bodySmall,
+            color = LauncherColors.TextSecondary
+        )
+        Spacer(Modifier.height(4.dp))
+        Slider(
+            value = value.coerceIn(ShortsSettings.MIN_GESTURE_SENSITIVITY, ShortsSettings.MAX_GESTURE_SENSITIVITY),
+            onValueChange = onValueChange,
+            valueRange = ShortsSettings.MIN_GESTURE_SENSITIVITY..ShortsSettings.MAX_GESTURE_SENSITIVITY,
+            steps = 29,
+            colors = SliderDefaults.colors(
+                thumbColor = LauncherColors.Accent,
+                activeTrackColor = LauncherColors.Accent,
+                inactiveTrackColor = LauncherColors.Border,
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent
+            )
+        )
+    }
+}
+
+@Composable
+private fun ShortsPresetGroup(
+    title: String,
+    subtitle: String? = null,
+    content: @Composable () -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = LauncherColors.TextPrimary
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = LauncherColors.TextSecondary
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            content()
+        }
+    }
+}
+
+private fun shortsSpeedChipLabel(speed: Float): String =
+    if (speed % 1f == 0f) "${speed.toInt()}×" else String.format(Locale.US, "%.1f×", speed)
+
+private fun formatAutoHideDelay(ms: Int): String =
+    if (ms % 1000 == 0) "${ms / 1000} s" else String.format(Locale.US, "%.1f s", ms / 1000f)
+
+@Composable
 private fun ShortsInfoRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -838,51 +1063,6 @@ private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth(), content = content)
-    }
-}
-
-@Composable
-private fun SettingsNavRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(EmbyDesign.radius.sm))
-            .clickable(onClick = onClick)
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = EmbyDesign.colors.accentBright,
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = EmbyDesign.colors.textPrimary
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = EmbyDesign.colors.textSecondary
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Icon(
-            Icons.Rounded.ChevronRight,
-            contentDescription = "Open $title",
-            tint = EmbyDesign.colors.textMuted,
-            modifier = Modifier.size(22.dp)
-        )
     }
 }
 

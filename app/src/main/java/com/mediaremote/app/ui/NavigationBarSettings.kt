@@ -8,15 +8,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -26,7 +23,6 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tv
@@ -49,7 +45,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,33 +58,54 @@ import com.mediaremote.app.NavCustomizationRules
 import com.mediaremote.app.NavDestinationKind
 import com.mediaremote.app.NavDestinationPreference
 import com.mediaremote.app.NavigationViewModel
+import com.mediaremote.app.R
 import com.mediaremote.app.ui.design.EmbyChip
 import com.mediaremote.app.ui.design.EmbyIconButton
 import com.mediaremote.app.ui.design.EmbyOverline
 import com.mediaremote.app.ui.design.EmbySecondaryButton
-import com.mediaremote.app.ui.theme.GlassLevel
 import com.mediaremote.app.ui.design.GlassSurface
-import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
 import com.mediaremote.app.ui.design.MatteCard
 import com.mediaremote.app.ui.theme.EmbyDesign
+import com.mediaremote.app.ui.theme.GlassLevel
 import kotlinx.coroutines.delay
 
 /**
- * Settings → Customize Navigation. Reorder destinations by long-pressing the
- * drag handle, toggle visibility, add shortcuts to real Emby libraries (from
- * GET /Users/{id}/Views) and restore the defaults. Everything persists via
- * [NavigationViewModel] / AppPreferences.
+ * Icon for a bottom-navigation destination. Shared by the navigation bar and
+ * Settings → Navigation Bar so both always show the same glyphs (including the
+ * custom Shorts vertical / Horizontal landscape artwork).
  */
 @Composable
-fun CustomizeNavigationScreen(
-    viewModel: NavigationViewModel
+fun navDestinationIcon(kind: NavDestinationKind, collectionType: String = ""): ImageVector =
+    when (kind) {
+        NavDestinationKind.HOME -> Icons.Rounded.Home
+        NavDestinationKind.LIBRARIES -> Icons.Rounded.VideoLibrary
+        NavDestinationKind.SHORTS -> ImageVector.vectorResource(R.drawable.ic_shorts_vertical)
+        NavDestinationKind.HORIZONTAL -> ImageVector.vectorResource(R.drawable.ic_horizontal_video)
+        NavDestinationKind.SETTINGS -> Icons.Rounded.Settings
+        NavDestinationKind.LIBRARY -> when (collectionType.lowercase()) {
+            "movies" -> Icons.Rounded.Movie
+            "tvshows" -> Icons.Rounded.Tv
+            "music" -> Icons.Rounded.MusicNote
+            else -> Icons.Rounded.VideoLibrary
+        }
+    }
+
+/**
+ * Settings → Navigation Bar section. Enables/disables every destination
+ * (including the Shorts and Horizontal video feeds), reorders entries by
+ * long-press drag (with accessibility move actions), adds real Emby library
+ * shortcuts from GET /Users/{id}/Views, restores defaults, and persists every
+ * change immediately through [NavigationViewModel] / AppPreferences.
+ */
+@Composable
+fun NavigationBarSettingsContent(
+    viewModel: NavigationViewModel,
+    modifier: Modifier = Modifier
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val bottomInset = LocalEmbyContentBottomInset.current
     val density = LocalDensity.current
     val rowHeightPx = with(density) { 66.dp.toPx() }
 
-    LaunchedEffect(Unit) { viewModel.ensureLibrariesLoaded() }
     LaunchedEffect(state.message) {
         if (state.message.isNotBlank()) {
             delay(2800)
@@ -98,29 +117,14 @@ fun CustomizeNavigationScreen(
     var dragAccumulator by remember { mutableStateOf(0f) }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(
-                start = EmbyDesign.spacing.screenHorizontal,
-                end = EmbyDesign.spacing.screenHorizontal,
-                top = 12.dp,
-                bottom = bottomInset + 14.dp
-            ),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.md)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = "Floating navigation bar",
-                style = MaterialTheme.typography.titleLarge,
-                color = EmbyDesign.colors.textPrimary
-            )
-            Text(
-                text = "Drag to reorder, switch destinations on or off, and add shortcuts to your Emby libraries. Home always stays available; up to ${NavCustomizationRules.MAX_ENABLED} destinations are shown.",
-                style = MaterialTheme.typography.bodySmall,
-                color = EmbyDesign.colors.textSecondary
-            )
-        }
+        Text(
+            text = "Choose which destinations appear in the bottom navigation bar and drag to change their order. Changes apply immediately and are saved on this device. Home always stays available; up to ${NavCustomizationRules.MAX_ENABLED} destinations are shown.",
+            style = MaterialTheme.typography.bodySmall,
+            color = EmbyDesign.colors.textSecondary
+        )
 
         if (state.message.isNotBlank()) {
             GlassSurface(
@@ -136,7 +140,7 @@ fun CustomizeNavigationScreen(
                         tint = EmbyDesign.colors.accentBright,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(EmbyDesign.spacing.sm))
                     Text(
                         text = state.message,
                         style = MaterialTheme.typography.bodySmall,
@@ -161,7 +165,7 @@ fun CustomizeNavigationScreen(
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.sm)) {
             state.entries.forEach { entry ->
                 key(entry.id) {
                     NavigationEntryRow(
@@ -224,13 +228,12 @@ fun CustomizeNavigationScreen(
             }
         }
 
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(EmbyDesign.spacing.xxs))
         EmbyOverline("Add library shortcut")
-        Spacer(Modifier.height(2.dp))
         when {
             state.librariesLoading && state.libraries.isEmpty() -> {
                 Row(
-                    modifier = Modifier.padding(vertical = 8.dp),
+                    modifier = Modifier.padding(vertical = EmbyDesign.spacing.sm),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CircularProgressIndicator(
@@ -238,7 +241,7 @@ fun CustomizeNavigationScreen(
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(EmbyDesign.spacing.sm))
                     Text(
                         text = "Loading your Emby libraries…",
                         style = MaterialTheme.typography.bodySmall,
@@ -268,7 +271,7 @@ fun CustomizeNavigationScreen(
                         color = EmbyDesign.colors.textMuted
                     )
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.sm)) {
                         available.forEach { view ->
                             AvailableLibraryRow(
                                 view = view,
@@ -280,7 +283,7 @@ fun CustomizeNavigationScreen(
             }
         }
 
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(EmbyDesign.spacing.xxs))
         EmbySecondaryButton(
             text = "Restore default navigation",
             onClick = { viewModel.restoreDefaults() },
@@ -290,16 +293,13 @@ fun CustomizeNavigationScreen(
     }
 }
 
-private fun navEntryIcon(entry: NavDestinationPreference): ImageVector = when (entry.kind) {
-    NavDestinationKind.HOME -> Icons.Rounded.Home
-    NavDestinationKind.LIBRARIES -> Icons.Rounded.VideoLibrary
-    NavDestinationKind.SETTINGS -> Icons.Rounded.Settings
-    NavDestinationKind.LIBRARY -> when (entry.collectionType.lowercase()) {
-        "movies" -> Icons.Rounded.Movie
-        "tvshows" -> Icons.Rounded.Tv
-        "music" -> Icons.Rounded.MusicNote
-        else -> Icons.Rounded.VideoLibrary
-    }
+private fun entrySubtitle(entry: NavDestinationPreference): String = when (entry.kind) {
+    NavDestinationKind.HOME -> "Main dashboard"
+    NavDestinationKind.LIBRARIES -> "All Emby libraries"
+    NavDestinationKind.SHORTS -> "Vertical videos feed"
+    NavDestinationKind.HORIZONTAL -> "Landscape videos feed"
+    NavDestinationKind.SETTINGS -> "App and server settings"
+    NavDestinationKind.LIBRARY -> libraryTypeLabel(entry.collectionType)
 }
 
 @Composable
@@ -316,15 +316,14 @@ private fun NavigationEntryRow(
         modifier = Modifier.fillMaxWidth(),
         level = GlassLevel.PANEL,
         shape = RoundedCornerShape(EmbyDesign.radius.lg),
-        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                modifier = dragHandleModifier
-                    .size(38.dp),
+                modifier = dragHandleModifier.size(38.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -338,22 +337,20 @@ private fun NavigationEntryRow(
                 modifier = Modifier
                     .size(38.dp)
                     .padding(2.dp)
-                    .then(
-                        Modifier.background(
-                            color = EmbyDesign.colors.accentSoft,
-                            shape = RoundedCornerShape(EmbyDesign.radius.sm)
-                        )
+                    .background(
+                        color = EmbyDesign.colors.accentSoft,
+                        shape = RoundedCornerShape(EmbyDesign.radius.sm)
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = navEntryIcon(entry),
+                    imageVector = navDestinationIcon(entry.kind, entry.collectionType),
                     contentDescription = null,
                     tint = if (entry.enabled) EmbyDesign.colors.accentBright else EmbyDesign.colors.textMuted,
                     modifier = Modifier.size(20.dp)
                 )
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(EmbyDesign.spacing.sm))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = entry.label,
@@ -363,12 +360,7 @@ private fun NavigationEntryRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = when (entry.kind) {
-                        NavDestinationKind.HOME -> "Main dashboard"
-                        NavDestinationKind.LIBRARIES -> "All Emby libraries"
-                        NavDestinationKind.SETTINGS -> "App and server settings"
-                        NavDestinationKind.LIBRARY -> libraryTypeLabel(entry.collectionType)
-                    },
+                    text = entrySubtitle(entry),
                     style = MaterialTheme.typography.bodySmall,
                     color = EmbyDesign.colors.textMuted,
                     maxLines = 1,
@@ -383,7 +375,7 @@ private fun NavigationEntryRow(
                         tint = EmbyDesign.colors.textMuted,
                         modifier = Modifier.size(14.dp)
                     )
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(EmbyDesign.spacing.xs))
                     Text(
                         text = "Always on",
                         style = MaterialTheme.typography.labelSmall,
@@ -406,6 +398,9 @@ private fun NavigationEntryRow(
                     checked = entry.enabled,
                     onCheckedChange = onEnabledChange,
                     enabled = entry.enabled || canEnable,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Show ${entry.label} in navigation bar"
+                    },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = EmbyDesign.colors.onAccent,
                         checkedTrackColor = EmbyDesign.colors.accent,
@@ -457,7 +452,7 @@ private fun AvailableLibraryRow(
                     modifier = Modifier.size(20.dp)
                 )
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(EmbyDesign.spacing.sm))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = view.name,

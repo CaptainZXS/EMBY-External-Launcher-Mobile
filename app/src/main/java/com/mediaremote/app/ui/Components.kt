@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -63,6 +65,8 @@ import com.mediaremote.app.ui.design.EmbyChip
 import com.mediaremote.app.ui.design.EmbyGlassPillButton
 import com.mediaremote.app.ui.design.EmbyPrimaryButton
 import com.mediaremote.app.ui.design.EmbySectionHeader
+import com.mediaremote.app.ui.design.EmbyTextAction
+import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
 import com.mediaremote.app.ui.theme.GlassLevel
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.design.MediaPill
@@ -277,13 +281,15 @@ fun MediaCard(
         )
         return
     }
+    val shape = RoundedCornerShape(EmbyDesign.radius.poster)
     Column(modifier = base) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(aspectRatio(resolvedAspect))
-                .clip(RoundedCornerShape(EmbyDesign.radius.poster))
+                .clip(shape)
                 .background(EmbyDesign.colors.surfaceElevated)
+                .border(1.dp, EmbyDesign.colors.borderSubtle.copy(alpha = 0.7f), shape)
                 .clickable(onClick = onClick)
         ) {
             EmbyArtwork(
@@ -298,8 +304,8 @@ fun MediaCard(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(21.dp)
+                        .padding(EmbyDesign.spacing.xs)
+                        .size(22.dp)
                         .clip(CircleShape)
                         .background(EmbyDesign.colors.overlay),
                     contentAlignment = Alignment.Center
@@ -319,7 +325,7 @@ fun MediaCard(
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
                         .height(EmbyDesign.artwork.progressHeight)
-                        .background(Color(0x88000000))
+                        .background(EmbyDesign.colors.borderSubtle)
                 ) {
                     Box(
                         modifier = Modifier
@@ -334,11 +340,11 @@ fun MediaCard(
                     text = item.episodeLabel.orEmpty(),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(6.dp)
+                        .padding(EmbyDesign.spacing.xs)
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(EmbyDesign.spacing.sm))
         Text(
             text = displayTitle,
             style = MaterialTheme.typography.titleSmall,
@@ -353,7 +359,7 @@ fun MediaCard(
                 color = EmbyDesign.colors.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 1.dp)
+                modifier = Modifier.padding(top = EmbyDesign.spacing.xxs)
             )
         }
     }
@@ -383,7 +389,10 @@ private fun CompactMediaCard(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 11.dp, vertical = 10.dp)
+                .padding(
+                    horizontal = EmbyDesign.spacing.md,
+                    vertical = EmbyDesign.spacing.sm
+                )
         ) {
             Text(
                 text = title,
@@ -393,7 +402,7 @@ private fun CompactMediaCard(
                 overflow = TextOverflow.Ellipsis
             )
             if (subtitle.isNotBlank()) {
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(EmbyDesign.spacing.xxs))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -403,18 +412,18 @@ private fun CompactMediaCard(
                 )
             }
             if (progress > 0.005f) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(EmbyDesign.spacing.sm))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
+                        .height(EmbyDesign.artwork.progressHeight)
+                        .clip(RoundedCornerShape(EmbyDesign.artwork.progressHeight))
                         .background(EmbyDesign.colors.borderSubtle)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(progress.coerceIn(0f, 1f))
-                            .height(3.dp)
+                            .height(EmbyDesign.artwork.progressHeight)
                             .background(EmbyDesign.colors.accent)
                     )
                 }
@@ -473,7 +482,15 @@ fun LauncherErrorState(
     title: String = "Something went wrong",
     icon: ImageVector = Icons.Rounded.Warning
 ) {
-    Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+    val bottomInset = LocalEmbyContentBottomInset.current
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = EmbyDesign.spacing.xxl, vertical = EmbyDesign.spacing.xxl)
+            .padding(bottom = bottomInset + EmbyDesign.spacing.sm),
+        contentAlignment = Alignment.Center
+    ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 modifier = Modifier
@@ -489,9 +506,9 @@ fun LauncherErrorState(
                     modifier = Modifier.size(34.dp)
                 )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(EmbyDesign.spacing.lg))
             Text(title, style = MaterialTheme.typography.titleMedium, color = EmbyDesign.colors.textPrimary)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(EmbyDesign.spacing.xs))
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
@@ -499,7 +516,7 @@ fun LauncherErrorState(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
             if (onRetry != null) {
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(EmbyDesign.spacing.lg))
                 EmbyPrimaryButton(text = "Try again", onClick = onRetry, icon = Icons.Rounded.Refresh)
             }
         }
@@ -515,7 +532,15 @@ fun LauncherEmptyState(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null
 ) {
-    Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+    val bottomInset = LocalEmbyContentBottomInset.current
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = EmbyDesign.spacing.xxl, vertical = EmbyDesign.spacing.xxl)
+            .padding(bottom = bottomInset + EmbyDesign.spacing.sm),
+        contentAlignment = Alignment.Center
+    ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 modifier = Modifier
@@ -531,9 +556,9 @@ fun LauncherEmptyState(
                     modifier = Modifier.size(34.dp)
                 )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(EmbyDesign.spacing.lg))
             Text(title, style = MaterialTheme.typography.titleMedium, color = EmbyDesign.colors.textPrimary)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(EmbyDesign.spacing.xs))
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
@@ -541,7 +566,7 @@ fun LauncherEmptyState(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
             if (actionLabel != null && onAction != null) {
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(EmbyDesign.spacing.lg))
                 EmbyGlassPillButton(text = actionLabel, onClick = onAction)
             }
         }
@@ -577,15 +602,7 @@ fun InlineErrorBanner(
                 modifier = Modifier.weight(1f)
             )
             if (onRetry != null) {
-                Text(
-                    text = "Retry",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = EmbyDesign.colors.accentBright,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(EmbyDesign.radius.xs))
-                        .clickable(onClick = onRetry)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
+                EmbyTextAction(text = "Retry", onClick = onRetry, icon = null)
             }
         }
     }
@@ -616,15 +633,7 @@ fun OfflineBanner(message: String, modifier: Modifier = Modifier, onRetry: (() -
                 modifier = Modifier.weight(1f)
             )
             if (onRetry != null) {
-                Text(
-                    text = "Retry",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = EmbyDesign.colors.accentBright,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(EmbyDesign.radius.xs))
-                        .clickable(onClick = onRetry)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
+                EmbyTextAction(text = "Retry", onClick = onRetry, icon = null)
             }
         }
     }

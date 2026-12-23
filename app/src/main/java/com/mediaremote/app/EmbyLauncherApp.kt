@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /** Application subclass owning the process-wide, dependency-injected services. */
 class EmbyLauncherApp : Application() {
@@ -167,23 +168,107 @@ private class SharedPreferencesStore(
     }
 }
 
-/** User-configurable Shorts detection and navigation preferences. */
+/** Where the compact landscape action column sits by default. */
+enum class ShortsLandscapeControlsPosition(val key: String, val label: String) {
+    RIGHT("right", "Right side (default)"),
+    LEFT("left", "Left side");
+
+    companion object {
+        fun fromKey(value: String?): ShortsLandscapeControlsPosition =
+            values().firstOrNull { it.key.equals(value.orEmpty(), ignoreCase = true) } ?: RIGHT
+    }
+}
+
+/** Scale of the Shorts on-video action controls. Touch targets stay 48 dp. */
+enum class ShortsControlScale(val key: String, val label: String, val scale: Float) {
+    COMPACT("compact", "Compact", 0.88f),
+    NORMAL("normal", "Normal", 1f),
+    LARGE("large", "Large", 1.14f);
+
+    companion object {
+        fun fromKey(value: String?): ShortsControlScale =
+            values().firstOrNull { it.key.equals(value.orEmpty(), ignoreCase = true) } ?: NORMAL
+    }
+}
+
+/** Vertical gap between Shorts action buttons. */
+enum class ShortsControlSpacing(val key: String, val label: String, val spacingDp: Int) {
+    COMPACT("compact", "Compact", 4),
+    NORMAL("normal", "Normal", 8),
+    RELAXED("relaxed", "Relaxed", 12);
+
+    companion object {
+        fun fromKey(value: String?): ShortsControlSpacing =
+            values().firstOrNull { it.key.equals(value.orEmpty(), ignoreCase = true) } ?: NORMAL
+    }
+}
+
+/**
+ * User-configurable Shorts detection, playback-gesture and player-appearance
+ * preferences. Existing keys/fields are kept compatible; new fields default to
+ * sensible values for existing installations.
+ */
 data class ShortsSettings(
     val autoDetect: Boolean = true,
     val maxDurationSeconds: Int = ShortsClassifier.DEFAULT_MAX_DURATION_SECONDS,
     val aspectRatioThreshold: Double = ShortsClassifier.DEFAULT_ASPECT_RATIO_THRESHOLD,
-    /** Tap-and-hold in Shorts/Horizontal feeds fast-forwards at [holdToSeekSpeed]. */
+    /** Tap-and-hold in Shorts/Horizontal feeds temporarily plays at [holdToSeekSpeed]. */
     val holdToSeek2x: Boolean = true,
-    val holdToSeekSpeed: Float = DEFAULT_HOLD_TO_SEEK_SPEED
+    val holdToSeekSpeed: Float = DEFAULT_HOLD_TO_SEEK_SPEED,
+    /** Left-edge vertical swipe brightness gesture. */
+    val brightnessGestureEnabled: Boolean = true,
+    /** Right-edge vertical swipe media-volume gesture. */
+    val volumeGestureEnabled: Boolean = true,
+    val brightnessSensitivity: Float = DEFAULT_GESTURE_SENSITIVITY,
+    val volumeSensitivity: Float = DEFAULT_GESTURE_SENSITIVITY,
+    /** How long the user must hold before temporary speed activates. */
+    val holdToSeekDelayMs: Int = DEFAULT_HOLD_TO_SEEK_DELAY_MS,
+    /** Whether the on-video action column is shown (top bar/exit stays available). */
+    val showPlaybackControls: Boolean = true,
+    /** Auto-hide top bar/info/actions during uninterrupted playback. */
+    val autoHideControls: Boolean = true,
+    val controlsAutoHideMs: Int = DEFAULT_CONTROLS_AUTO_HIDE_MS,
+    /** Show minimal on-screen brightness/volume/playback-speed feedback. */
+    val showGestureIndicators: Boolean = true,
+    val landscapeControlsPosition: ShortsLandscapeControlsPosition = ShortsLandscapeControlsPosition.RIGHT,
+    val controlScale: ShortsControlScale = ShortsControlScale.NORMAL,
+    val controlSpacing: ShortsControlSpacing = ShortsControlSpacing.NORMAL
 ) {
     companion object {
         const val DEFAULT_HOLD_TO_SEEK_SPEED = 2f
         val HOLD_TO_SEEK_SPEED_PRESETS = listOf(1.5f, 2f, 3f)
 
+        const val DEFAULT_GESTURE_SENSITIVITY = ShortsGestureRules.DEFAULT_SENSITIVITY
+        const val MIN_GESTURE_SENSITIVITY = ShortsGestureRules.MIN_SENSITIVITY
+        const val MAX_GESTURE_SENSITIVITY = ShortsGestureRules.MAX_SENSITIVITY
+
+        const val DEFAULT_HOLD_TO_SEEK_DELAY_MS = 300
+        const val MIN_HOLD_TO_SEEK_DELAY_MS = 150
+        const val MAX_HOLD_TO_SEEK_DELAY_MS = 1200
+        val HOLD_TO_SEEK_DELAY_PRESETS = listOf(200, 300, 500, 800)
+
+        const val DEFAULT_CONTROLS_AUTO_HIDE_MS = 3600
+        const val MIN_CONTROLS_AUTO_HIDE_MS = 1500
+        const val MAX_CONTROLS_AUTO_HIDE_MS = 10_000
+        val CONTROLS_AUTO_HIDE_PRESETS = listOf(2000, 3600, 6000)
+
         fun normalizeHoldToSeekSpeed(value: Float): Float {
             if (value.isNaN() || value.isInfinite()) return DEFAULT_HOLD_TO_SEEK_SPEED
             return value.coerceIn(1.25f, 4f)
         }
+
+        /** Round gesture sensitivity to clean 5% steps inside 0.5..2.0. */
+        fun normalizeGestureSensitivity(value: Float): Float {
+            if (!value.isFinite()) return DEFAULT_GESTURE_SENSITIVITY
+            val clamped = value.coerceIn(MIN_GESTURE_SENSITIVITY, MAX_GESTURE_SENSITIVITY)
+            return (clamped * 20f).roundToInt() / 20f
+        }
+
+        fun normalizeHoldToSeekDelayMs(value: Int): Int =
+            value.coerceIn(MIN_HOLD_TO_SEEK_DELAY_MS, MAX_HOLD_TO_SEEK_DELAY_MS)
+
+        fun normalizeControlsAutoHideMs(value: Int): Int =
+            value.coerceIn(MIN_CONTROLS_AUTO_HIDE_MS, MAX_CONTROLS_AUTO_HIDE_MS)
     }
 }
 
@@ -333,6 +418,36 @@ class AppPreferences(
             holdToSeekSpeed = ShortsSettings.normalizeHoldToSeekSpeed(
                 store.getString(KEY_SHORTS_HOLD_TO_SEEK_SPEED, null)?.toFloatOrNull()
                     ?: ShortsSettings.DEFAULT_HOLD_TO_SEEK_SPEED
+            ),
+            brightnessGestureEnabled = store.getBoolean(KEY_SHORTS_BRIGHTNESS_GESTURE, true),
+            volumeGestureEnabled = store.getBoolean(KEY_SHORTS_VOLUME_GESTURE, true),
+            brightnessSensitivity = ShortsSettings.normalizeGestureSensitivity(
+                store.getString(KEY_SHORTS_BRIGHTNESS_SENSITIVITY, null)?.toFloatOrNull()
+                    ?: ShortsSettings.DEFAULT_GESTURE_SENSITIVITY
+            ),
+            volumeSensitivity = ShortsSettings.normalizeGestureSensitivity(
+                store.getString(KEY_SHORTS_VOLUME_SENSITIVITY, null)?.toFloatOrNull()
+                    ?: ShortsSettings.DEFAULT_GESTURE_SENSITIVITY
+            ),
+            holdToSeekDelayMs = ShortsSettings.normalizeHoldToSeekDelayMs(
+                store.getString(KEY_SHORTS_HOLD_DELAY_MS, null)?.toIntOrNull()
+                    ?: ShortsSettings.DEFAULT_HOLD_TO_SEEK_DELAY_MS
+            ),
+            showPlaybackControls = store.getBoolean(KEY_SHORTS_SHOW_CONTROLS, true),
+            autoHideControls = store.getBoolean(KEY_SHORTS_AUTO_HIDE_CONTROLS, true),
+            controlsAutoHideMs = ShortsSettings.normalizeControlsAutoHideMs(
+                store.getString(KEY_SHORTS_AUTO_HIDE_MS, null)?.toIntOrNull()
+                    ?: ShortsSettings.DEFAULT_CONTROLS_AUTO_HIDE_MS
+            ),
+            showGestureIndicators = store.getBoolean(KEY_SHORTS_GESTURE_INDICATORS, true),
+            landscapeControlsPosition = ShortsLandscapeControlsPosition.fromKey(
+                store.getString(KEY_SHORTS_LANDSCAPE_CONTROLS_POSITION, null)
+            ),
+            controlScale = ShortsControlScale.fromKey(
+                store.getString(KEY_SHORTS_CONTROL_SCALE, null)
+            ),
+            controlSpacing = ShortsControlSpacing.fromKey(
+                store.getString(KEY_SHORTS_CONTROL_SPACING, null)
             )
         )
     )
@@ -364,6 +479,106 @@ class AppPreferences(
         val normalized = ShortsSettings.normalizeHoldToSeekSpeed(speed)
         store.putString(KEY_SHORTS_HOLD_TO_SEEK_SPEED, normalized.toString())
         _shortsSettings.value = _shortsSettings.value.copy(holdToSeekSpeed = normalized)
+    }
+
+    fun setShortsBrightnessGestureEnabled(enabled: Boolean) {
+        store.putBoolean(KEY_SHORTS_BRIGHTNESS_GESTURE, enabled)
+        _shortsSettings.value = _shortsSettings.value.copy(brightnessGestureEnabled = enabled)
+    }
+
+    fun setShortsVolumeGestureEnabled(enabled: Boolean) {
+        store.putBoolean(KEY_SHORTS_VOLUME_GESTURE, enabled)
+        _shortsSettings.value = _shortsSettings.value.copy(volumeGestureEnabled = enabled)
+    }
+
+    fun setShortsBrightnessSensitivity(value: Float) {
+        val normalized = ShortsSettings.normalizeGestureSensitivity(value)
+        store.putString(KEY_SHORTS_BRIGHTNESS_SENSITIVITY, normalized.toString())
+        _shortsSettings.value = _shortsSettings.value.copy(brightnessSensitivity = normalized)
+    }
+
+    fun setShortsVolumeSensitivity(value: Float) {
+        val normalized = ShortsSettings.normalizeGestureSensitivity(value)
+        store.putString(KEY_SHORTS_VOLUME_SENSITIVITY, normalized.toString())
+        _shortsSettings.value = _shortsSettings.value.copy(volumeSensitivity = normalized)
+    }
+
+    fun setShortsHoldToSeekDelayMs(value: Int) {
+        val normalized = ShortsSettings.normalizeHoldToSeekDelayMs(value)
+        store.putString(KEY_SHORTS_HOLD_DELAY_MS, normalized.toString())
+        _shortsSettings.value = _shortsSettings.value.copy(holdToSeekDelayMs = normalized)
+    }
+
+    fun setShortsShowPlaybackControls(show: Boolean) {
+        store.putBoolean(KEY_SHORTS_SHOW_CONTROLS, show)
+        _shortsSettings.value = _shortsSettings.value.copy(showPlaybackControls = show)
+    }
+
+    fun setShortsAutoHideControls(enabled: Boolean) {
+        store.putBoolean(KEY_SHORTS_AUTO_HIDE_CONTROLS, enabled)
+        _shortsSettings.value = _shortsSettings.value.copy(autoHideControls = enabled)
+    }
+
+    fun setShortsControlsAutoHideMs(value: Int) {
+        val normalized = ShortsSettings.normalizeControlsAutoHideMs(value)
+        store.putString(KEY_SHORTS_AUTO_HIDE_MS, normalized.toString())
+        _shortsSettings.value = _shortsSettings.value.copy(controlsAutoHideMs = normalized)
+    }
+
+    fun setShortsShowGestureIndicators(show: Boolean) {
+        store.putBoolean(KEY_SHORTS_GESTURE_INDICATORS, show)
+        _shortsSettings.value = _shortsSettings.value.copy(showGestureIndicators = show)
+    }
+
+    fun setShortsLandscapeControlsPosition(position: ShortsLandscapeControlsPosition) {
+        store.putString(KEY_SHORTS_LANDSCAPE_CONTROLS_POSITION, position.key)
+        _shortsSettings.value = _shortsSettings.value.copy(landscapeControlsPosition = position)
+    }
+
+    fun setShortsControlScale(scale: ShortsControlScale) {
+        store.putString(KEY_SHORTS_CONTROL_SCALE, scale.key)
+        _shortsSettings.value = _shortsSettings.value.copy(controlScale = scale)
+    }
+
+    fun setShortsControlSpacing(spacing: ShortsControlSpacing) {
+        store.putString(KEY_SHORTS_CONTROL_SPACING, spacing.key)
+        _shortsSettings.value = _shortsSettings.value.copy(controlSpacing = spacing)
+    }
+
+    /** Reset only Shorts player/gesture preferences; detection settings stay as chosen. */
+    fun restoreShortsPlayerDefaults() {
+        listOf(
+            KEY_SHORTS_HOLD_TO_SEEK_2X,
+            KEY_SHORTS_HOLD_TO_SEEK_SPEED,
+            KEY_SHORTS_BRIGHTNESS_GESTURE,
+            KEY_SHORTS_VOLUME_GESTURE,
+            KEY_SHORTS_BRIGHTNESS_SENSITIVITY,
+            KEY_SHORTS_VOLUME_SENSITIVITY,
+            KEY_SHORTS_HOLD_DELAY_MS,
+            KEY_SHORTS_SHOW_CONTROLS,
+            KEY_SHORTS_AUTO_HIDE_CONTROLS,
+            KEY_SHORTS_AUTO_HIDE_MS,
+            KEY_SHORTS_GESTURE_INDICATORS,
+            KEY_SHORTS_LANDSCAPE_CONTROLS_POSITION,
+            KEY_SHORTS_CONTROL_SCALE,
+            KEY_SHORTS_CONTROL_SPACING
+        ).forEach { store.remove(it) }
+        _shortsSettings.value = _shortsSettings.value.copy(
+            holdToSeek2x = true,
+            holdToSeekSpeed = ShortsSettings.DEFAULT_HOLD_TO_SEEK_SPEED,
+            brightnessGestureEnabled = true,
+            volumeGestureEnabled = true,
+            brightnessSensitivity = ShortsSettings.DEFAULT_GESTURE_SENSITIVITY,
+            volumeSensitivity = ShortsSettings.DEFAULT_GESTURE_SENSITIVITY,
+            holdToSeekDelayMs = ShortsSettings.DEFAULT_HOLD_TO_SEEK_DELAY_MS,
+            showPlaybackControls = true,
+            autoHideControls = true,
+            controlsAutoHideMs = ShortsSettings.DEFAULT_CONTROLS_AUTO_HIDE_MS,
+            showGestureIndicators = true,
+            landscapeControlsPosition = ShortsLandscapeControlsPosition.RIGHT,
+            controlScale = ShortsControlScale.NORMAL,
+            controlSpacing = ShortsControlSpacing.NORMAL
+        )
     }
 
     /** Last Short the user was watching, used to restore feed position. */
@@ -424,6 +639,18 @@ class AppPreferences(
         private const val KEY_SHORTS_ASPECT_THRESHOLD = "shorts_aspect_ratio_threshold"
         private const val KEY_SHORTS_HOLD_TO_SEEK_2X = "shorts_hold_to_seek_2x"
         private const val KEY_SHORTS_HOLD_TO_SEEK_SPEED = "shorts_hold_to_seek_speed"
+        private const val KEY_SHORTS_BRIGHTNESS_GESTURE = "shorts_brightness_gesture_enabled"
+        private const val KEY_SHORTS_VOLUME_GESTURE = "shorts_volume_gesture_enabled"
+        private const val KEY_SHORTS_BRIGHTNESS_SENSITIVITY = "shorts_brightness_sensitivity"
+        private const val KEY_SHORTS_VOLUME_SENSITIVITY = "shorts_volume_sensitivity"
+        private const val KEY_SHORTS_HOLD_DELAY_MS = "shorts_hold_delay_ms"
+        private const val KEY_SHORTS_SHOW_CONTROLS = "shorts_show_playback_controls"
+        private const val KEY_SHORTS_AUTO_HIDE_CONTROLS = "shorts_auto_hide_controls"
+        private const val KEY_SHORTS_AUTO_HIDE_MS = "shorts_controls_auto_hide_ms"
+        private const val KEY_SHORTS_GESTURE_INDICATORS = "shorts_gesture_indicators"
+        private const val KEY_SHORTS_LANDSCAPE_CONTROLS_POSITION = "shorts_landscape_controls_position"
+        private const val KEY_SHORTS_CONTROL_SCALE = "shorts_control_scale"
+        private const val KEY_SHORTS_CONTROL_SPACING = "shorts_control_spacing"
         private const val KEY_SHORTS_LAST_ITEM = "shorts_last_item_id"
         private const val KEY_SHORTS_LAST_LANDSCAPE_ITEM = "shorts_last_landscape_item_id"
         private const val KEY_SHORTS_LANDSCAPE_MAX_DURATION = "shorts_landscape_max_duration_seconds"

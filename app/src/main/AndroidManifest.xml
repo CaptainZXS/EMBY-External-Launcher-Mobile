@@ -19,9 +19,9 @@
         android:usesCleartextTraffic="true">
 
         <!--
-            Only the activity-aliases below declare MAIN/LAUNCHER. LauncherActivity
-            itself stays unexported without a launcher category so the aliases are
-            the single source of truth for the home-screen icon.
+            LauncherActivity is exported with the aliases below declaring
+            MAIN/LAUNCHER. The aliases stay the single source of truth for the
+            home-screen icon so the icon style can be switched at runtime.
         -->
         <activity
             android:name=".LauncherActivity"

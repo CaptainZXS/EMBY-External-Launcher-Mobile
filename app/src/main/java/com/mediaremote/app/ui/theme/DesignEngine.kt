@@ -126,7 +126,9 @@ data class EmbyRadius(
 data class EmbySizes(
     val topBarHeight: Dp = 52.dp,
     val bottomNavHeight: Dp = 58.dp,
-    val bottomNavItemHeight: Dp = 46.dp,
+    val bottomNavItemHeight: Dp = 48.dp,
+    val bottomNavPadding: Dp = 5.dp,
+    val bottomNavBottomGap: Dp = 10.dp,
     val bottomNavMaxWidth: Dp = 352.dp,
     val fabSize: Dp = 52.dp,
     val minTouchTarget: Dp = 48.dp,
@@ -134,9 +136,9 @@ data class EmbySizes(
     val iconMedium: Dp = 22.dp,
     val iconLarge: Dp = 26.dp,
     val avatar: Dp = 34.dp,
-    val buttonHeight: Dp = 42.dp,
-    val compactButtonHeight: Dp = 34.dp,
-    val heroHeightPhone: Dp = 230.dp,
+    val buttonHeight: Dp = 44.dp,
+    val compactButtonHeight: Dp = 40.dp,
+    val heroHeightPhone: Dp = 236.dp,
     val heroHeightTablet: Dp = 320.dp,
     val posterGridMin: Dp = 104.dp,
     val posterGridSmall: Dp = 86.dp,
@@ -452,9 +454,15 @@ object EmbyDesign {
     val hairlineHighlight: Color get() = colors.glassHighlight
 }
 
-/** Convenience accessors for spacing Dp values. */
+/**
+ * Convenience accessors for spacing Dp values that are derived from the
+ * navigation bar geometry so floating controls never cover content.
+ */
 object EmbyInsets {
-    /** Reserved bottom space so floating navigation/FAB never cover content. */
-    val bottomContentReserve: Dp = 112.dp
-    val bottomContentReserveNoNav: Dp = 84.dp
+    /** Bar height plus the gap below it; content reserves this above the navigation-bar inset. */
+    val bottomNavReserve: Dp =
+        EmbyDesign.sizes.bottomNavHeight + EmbyDesign.sizes.bottomNavBottomGap
+
+    /** Total space to keep clear at the bottom of scrollable content while the bar is shown. */
+    val bottomContentReserve: Dp get() = bottomNavReserve
 }

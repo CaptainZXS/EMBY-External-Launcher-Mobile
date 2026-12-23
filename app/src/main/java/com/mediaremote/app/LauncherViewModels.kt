@@ -368,10 +368,19 @@ class HomeViewModel(
     var savedScrollOffset: Int = 0
         private set
 
+    /**
+     * Stable key of the first visible lazy item (e.g. `section-<id>`), used to
+     * restore the feed position after sections reorder or banners appear and
+     * disappear. Falls back to the saved index when the key is gone.
+     */
+    var savedScrollKey: String? = null
+        private set
+
     /** Preserve the feed scroll position while navigating to other screens. */
-    fun saveScrollPosition(index: Int, offset: Int) {
+    fun saveScrollPosition(index: Int, offset: Int, key: String? = null) {
         savedScrollIndex = index.coerceAtLeast(0)
         savedScrollOffset = offset.coerceAtLeast(0)
+        savedScrollKey = key
     }
 
     fun loadIfNeeded() {
@@ -629,7 +638,8 @@ class LibraryViewModel(
     private val preferences: AppPreferences,
     viewId: String,
     title: String,
-    val collectionType: String
+    val collectionType: String,
+    initialParentId: String = ""
 ) : ViewModel() {
     private val rootId = viewId
     private val sortOptions: List<SortOption> = buildSortOptions(collectionType)
@@ -637,9 +647,19 @@ class LibraryViewModel(
         sortOptions.firstOrNull { it.key == preferences.librarySortFor(viewId, collectionType) }
             ?: sortOptions.first()
 
+    private val initialStack: List<LibraryStackEntry> = buildList {
+        add(LibraryStackEntry(viewId, title, rootRecursive(collectionType)))
+        // A folder opened as its own NavController destination starts with the
+        // library root plus that folder so the toolbar can show its title and
+        // nested state while system/bar back pops the real navigation stack.
+        if (initialParentId.isNotBlank() && initialParentId != viewId) {
+            add(LibraryStackEntry(initialParentId, title, recursive = false))
+        }
+    }
+
     private val _state = MutableStateFlow(
         LibraryUiState(
-            stack = listOf(LibraryStackEntry(viewId, title, rootRecursive(collectionType))),
+            stack = initialStack,
             sortKey = initialSort.key,
             ascending = if (initialSort.sortBy == listOf("Random")) {
                 true
@@ -1245,28 +1265,27 @@ class NavigationViewModel(
     fun ensureLibrariesLoaded() {
         if (!started) {
             started = true
-            loadLibraries(force = false)
+            loadLibraries()
         }
     }
 
-    fun loadLibraries(force: Boolean = false) {
+    fun loadLibraries() {
         if (loadJob?.isActive == true) return
         loadJob = viewModelScope.launch {
             _librariesLoading.value = true
             _librariesError.value = ""
-            if (force) _libraries.value = emptyList()
+            // Keep the last known libraries visible while refreshing: clearing
+            // them here made the bottom navigation bar drop shortcuts and jump
+            // its layout on every reconnect/session emission.
             when (val result = repository.getViews()) {
                 is ApiResult.Success -> _libraries.value = result.value
-                is ApiResult.Error -> {
-                    if (force) _libraries.value = emptyList()
-                    _librariesError.value = result.message
-                }
+                is ApiResult.Error -> _librariesError.value = result.message
             }
             _librariesLoading.value = false
         }
     }
 
-    fun retryLibraries() = loadLibraries(force = true)
+    fun retryLibraries() = loadLibraries()
 
     fun move(fromIndex: Int, toIndex: Int) {
         val current = state.value.entries
@@ -1791,14 +1810,84 @@ class SettingsViewModel(
         shortsRepository.requestScan(force = false)
     }
 
+    private fun syncShortsState() {
+        _state.value = _state.value.copy(shorts = preferences.shortsSettings.value)
+    }
+
     fun setShortsHoldToSeek2x(enabled: Boolean) {
         preferences.setShortsHoldToSeek2x(enabled)
-        _state.value = _state.value.copy(shorts = preferences.shortsSettings.value)
+        syncShortsState()
     }
 
     fun setShortsHoldToSeekSpeed(speed: Float) {
         preferences.setShortsHoldToSeekSpeed(speed)
-        _state.value = _state.value.copy(shorts = preferences.shortsSettings.value)
+        syncShortsState()
+    }
+
+    fun setShortsBrightnessGestureEnabled(enabled: Boolean) {
+        preferences.setShortsBrightnessGestureEnabled(enabled)
+        syncShortsState()
+    }
+
+    fun setShortsVolumeGestureEnabled(enabled: Boolean) {
+        preferences.setShortsVolumeGestureEnabled(enabled)
+        syncShortsState()
+    }
+
+    fun setShortsBrightnessSensitivity(value: Float) {
+        preferences.setShortsBrightnessSensitivity(value)
+        syncShortsState()
+    }
+
+    fun setShortsVolumeSensitivity(value: Float) {
+        preferences.setShortsVolumeSensitivity(value)
+        syncShortsState()
+    }
+
+    fun setShortsHoldToSeekDelayMs(value: Int) {
+        preferences.setShortsHoldToSeekDelayMs(value)
+        syncShortsState()
+    }
+
+    fun setShortsShowPlaybackControls(show: Boolean) {
+        preferences.setShortsShowPlaybackControls(show)
+        syncShortsState()
+    }
+
+    fun setShortsAutoHideControls(enabled: Boolean) {
+        preferences.setShortsAutoHideControls(enabled)
+        syncShortsState()
+    }
+
+    fun setShortsControlsAutoHideMs(value: Int) {
+        preferences.setShortsControlsAutoHideMs(value)
+        syncShortsState()
+    }
+
+    fun setShortsShowGestureIndicators(show: Boolean) {
+        preferences.setShortsShowGestureIndicators(show)
+        syncShortsState()
+    }
+
+    fun setShortsLandscapeControlsPosition(position: ShortsLandscapeControlsPosition) {
+        preferences.setShortsLandscapeControlsPosition(position)
+        syncShortsState()
+    }
+
+    fun setShortsControlScale(scale: ShortsControlScale) {
+        preferences.setShortsControlScale(scale)
+        syncShortsState()
+    }
+
+    fun setShortsControlSpacing(spacing: ShortsControlSpacing) {
+        preferences.setShortsControlSpacing(spacing)
+        syncShortsState()
+    }
+
+    fun restoreShortsPlayerDefaults() {
+        preferences.restoreShortsPlayerDefaults()
+        syncShortsState()
+        showMessage("Shorts player settings restored to defaults.")
     }
 
     /** Manual rescan: re-evaluate every indexed item and refresh the feed. */

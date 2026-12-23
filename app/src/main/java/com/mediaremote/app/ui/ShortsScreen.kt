@@ -16,8 +16,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -80,11 +80,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,6 +106,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.mediaremote.app.SessionState
 import com.mediaremote.app.ShortsIndexEntry
+import com.mediaremote.app.ShortsLandscapeControlsPosition
 import com.mediaremote.app.ShortsScanProgress
 import com.mediaremote.app.ShortsScanStatus
 import com.mediaremote.app.ShortsUiEvent
@@ -112,6 +116,7 @@ import com.mediaremote.app.ShortsViewModel
 import com.mediaremote.app.formatShortDuration
 import com.mediaremote.app.ui.design.EmbyPrimaryButton
 import com.mediaremote.app.ui.design.EmbySecondaryButton
+import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
 import com.mediaremote.app.ui.theme.GlassLevel
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.theme.EmbyDesign
@@ -279,6 +284,7 @@ private fun ShortsFeed(
     val accessToken = session.session.accessToken
     val scope = rememberCoroutineScope()
     val player = state.player
+    val bottomInset = LocalEmbyContentBottomInset.current
 
     val latestItems by rememberUpdatedState(items)
     val initialPage = remember {
@@ -300,6 +306,13 @@ private fun ShortsFeed(
         ?: latestItems.size
 
     var controlsVisible by remember { mutableStateOf(true) }
+    val playerSettings = state.settings
+    val gestures = rememberShortsGestures(
+        settings = playerSettings,
+        onTap = { if (!showingEnd) controlsVisible = !controlsVisible },
+        onHoldStart = { viewModel.beginHoldToSeek2x() },
+        onHoldEnd = { viewModel.endHoldToSeek2x() }
+    )
 
     // Restore the ViewModel's feed position when items are reordered/removed.
     LaunchedEffect(anchorIndex, latestItems.size) {
@@ -359,12 +372,14 @@ private fun ShortsFeed(
         player.playing,
         player.loading,
         player.error,
-        player.ended
+        player.ended,
+        playerSettings.autoHideControls,
+        playerSettings.controlsAutoHideMs
     ) {
-        if (controlsVisible && player.playing && !player.loading &&
+        if (playerSettings.autoHideControls && controlsVisible && player.playing && !player.loading &&
             player.error == null && !player.ended
         ) {
-            delay(CONTROLS_AUTO_HIDE_MS)
+            delay(playerSettings.controlsAutoHideMs.coerceAtLeast(0).toLong())
             val latest = viewModel.state.value.player
             if (latest.playing && latest.error == null && !latest.ended) {
                 controlsVisible = false
@@ -379,16 +394,7 @@ private fun ShortsFeed(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(viewModel) {
-                detectTapGestures(
-                    onTap = { controlsVisible = !controlsVisible },
-                    onLongPress = { viewModel.beginHoldToSeek2x() },
-                    onPress = {
-                        tryAwaitRelease()
-                        viewModel.endHoldToSeek2x()
-                    }
-                )
-            }
+            .then(gestures.modifier)
     ) {
         // Single shared player surface behind the pager. Page backdrops are
         // transparent while the active Short's video is ready, so the video
@@ -432,31 +438,18 @@ private fun ShortsFeed(
             }
         }
 
-        if (player.fastForwarding) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0x99000000))
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = EmbyDesign.colors.accentBright,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = formatHoldSpeed(player.fastForwardSpeed),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White
-                    )
-                }
-            }
-        }
+        ShortsSpeedIndicator(
+            fastForwarding = player.fastForwarding && playerSettings.showGestureIndicators,
+            speed = player.fastForwardSpeed,
+            modifier = Modifier.align(Alignment.Center)
+        )
+
+        ShortsGestureIndicatorLayer(
+            feedback = gestures.feedback,
+            landscape = false,
+            controlsPosition = playerSettings.landscapeControlsPosition,
+            modifier = Modifier.fillMaxSize()
+        )
 
         AnimatedVisibility(
             visible = controlsVisible || showingEnd,
@@ -514,7 +507,7 @@ private fun ShortsFeed(
             }
 
             AnimatedVisibility(
-                visible = controlsVisible,
+                visible = controlsVisible && playerSettings.showPlaybackControls,
                 enter = fadeIn(tween(160)),
                 exit = fadeOut(tween(240)),
                 modifier = Modifier.align(Alignment.BottomEnd)
@@ -522,14 +515,17 @@ private fun ShortsFeed(
                 Column(
                     modifier = Modifier
                         .windowInsetsPadding(WindowInsets.displayCutout)
-                        .navigationBarsPadding()
-                        .padding(end = 8.dp, bottom = 24.dp),
+                        .padding(
+                            end = EmbyDesign.spacing.sm,
+                            bottom = bottomInset + EmbyDesign.spacing.md
+                        ),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(playerSettings.controlSpacing.spacingDp.dp)
                 ) {
                     ShortsActionButton(
                         icon = if (player.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         label = if (player.playing) "Pause" else "Play",
+                        scale = playerSettings.controlScale.scale,
                         onClick = {
                             viewModel.togglePlayPause()
                             controlsVisible = true
@@ -539,6 +535,7 @@ private fun ShortsFeed(
                         icon = if (player.muted) Icons.AutoMirrored.Rounded.VolumeOff
                         else Icons.AutoMirrored.Rounded.VolumeUp,
                         label = if (player.muted) "Unmute" else "Mute",
+                        scale = playerSettings.controlScale.scale,
                         onClick = {
                             viewModel.toggleMute()
                             controlsVisible = true
@@ -547,6 +544,7 @@ private fun ShortsFeed(
                     ShortsActionButton(
                         icon = Icons.Rounded.Info,
                         label = "Details",
+                        scale = playerSettings.controlScale.scale,
                         onClick = {
                             controlsVisible = true
                             onOpenDetails(currentEntry.item.id)
@@ -555,6 +553,7 @@ private fun ShortsFeed(
                     ShortsActionButton(
                         icon = Icons.Rounded.VideoLibrary,
                         label = "Libraries",
+                        scale = playerSettings.controlScale.scale,
                         onClick = onOpenLibraries
                     )
                 }
@@ -741,36 +740,58 @@ private fun ShortsTopBar(
 private fun ShortsActionButton(
     icon: ImageVector,
     label: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    scale: Float = 1f,
+    showLabel: Boolean = true
 ) {
+    val safeScale = if (scale.isFinite()) scale.coerceIn(0.8f, 1.25f) else 1f
+    val visualDiameter = (40.dp * safeScale).coerceIn(32.dp, 46.dp)
+    val iconSize = (22.dp * safeScale).coerceIn(18.dp, 27.dp)
+    val columnWidth = if (showLabel) (64.dp * safeScale).coerceIn(52.dp, 76.dp) else 48.dp
     Column(
-        modifier = Modifier.width(62.dp),
+        modifier = modifier.width(columnWidth),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(48.dp)
                 .clip(CircleShape)
-                .background(Color(0x8C000000))
-                .clickable(onClick = onClick),
+                .clickable(role = Role.Button, onClick = onClick)
+                .semantics {
+                    contentDescription = label
+                    role = Role.Button
+                },
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = Color.White,
-                modifier = Modifier.size(23.dp)
+            Box(
+                modifier = Modifier
+                    .size(visualDiameter)
+                    .clip(CircleShape)
+                    .background(Color(0x8C000000))
+                    .border(1.dp, Color(0x33FFFFFF), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
+        }
+        if (showLabel) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.9f),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
             )
         }
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.9f),
-            maxLines = 1,
-            softWrap = false,
-            textAlign = TextAlign.Center
-        )
     }
 }
 
@@ -781,6 +802,7 @@ private fun ShortsBottomInfo(
     viewModel: ShortsViewModel,
     wide: Boolean
 ) {
+    val bottomInset = LocalEmbyContentBottomInset.current
     val item = entry.item
     val widthModifier = if (wide) {
         Modifier.widthIn(max = 560.dp).fillMaxWidth()
@@ -797,8 +819,12 @@ private fun ShortsBottomInfo(
                 )
             )
             .windowInsetsPadding(WindowInsets.displayCutout)
-            .navigationBarsPadding()
-            .padding(start = 16.dp, end = 80.dp, top = 42.dp, bottom = 16.dp)
+            .padding(
+                start = EmbyDesign.spacing.lg,
+                end = 80.dp,
+                top = 42.dp,
+                bottom = bottomInset + EmbyDesign.spacing.lg
+            )
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val libraryLabel = entry.libraryName.ifBlank { "Shorts" }
@@ -972,12 +998,13 @@ private fun ShortsEmptyOrScanningState(
     onOpenLibraries: () -> Unit,
     landscape: Boolean = false
 ) {
+    val bottomInset = LocalEmbyContentBottomInset.current
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(EmbyDesign.colors.background)
             .windowInsetsPadding(WindowInsets.displayCutout)
-            .navigationBarsPadding()
+            .padding(bottom = bottomInset)
     ) {
         Row(
             modifier = Modifier
@@ -1136,13 +1163,14 @@ private fun ShortsEndPage(
     onRescan: () -> Unit,
     onOpenLibraries: () -> Unit
 ) {
+    val bottomInset = LocalEmbyContentBottomInset.current
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(EmbyDesign.colors.background)
             .windowInsetsPadding(WindowInsets.displayCutout)
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = EmbyDesign.spacing.xxl)
+            .padding(bottom = bottomInset),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -1246,6 +1274,7 @@ private fun ShortsLandscapeFeed(
     val accessToken = session.session.accessToken
     val scope = rememberCoroutineScope()
     val player = state.player
+    val bottomInset = LocalEmbyContentBottomInset.current
 
     val latestItems by rememberUpdatedState(items)
     val initialPage = remember {
@@ -1267,6 +1296,13 @@ private fun ShortsLandscapeFeed(
         ?: latestItems.size
 
     var controlsVisible by remember { mutableStateOf(true) }
+    val playerSettings = state.settings
+    val gestures = rememberShortsGestures(
+        settings = playerSettings,
+        onTap = { if (!showingEnd) controlsVisible = !controlsVisible },
+        onHoldStart = { viewModel.beginHoldToSeek2x() },
+        onHoldEnd = { viewModel.endHoldToSeek2x() }
+    )
 
     // Restore the ViewModel's feed position when items are reordered/removed.
     LaunchedEffect(anchorIndex, latestItems.size) {
@@ -1326,12 +1362,14 @@ private fun ShortsLandscapeFeed(
         player.playing,
         player.loading,
         player.error,
-        player.ended
+        player.ended,
+        playerSettings.autoHideControls,
+        playerSettings.controlsAutoHideMs
     ) {
-        if (controlsVisible && player.playing && !player.loading &&
+        if (playerSettings.autoHideControls && controlsVisible && player.playing && !player.loading &&
             player.error == null && !player.ended
         ) {
-            delay(CONTROLS_AUTO_HIDE_MS)
+            delay(playerSettings.controlsAutoHideMs.coerceAtLeast(0).toLong())
             val latest = viewModel.state.value.player
             if (latest.playing && latest.error == null && !latest.ended) {
                 controlsVisible = false
@@ -1346,16 +1384,7 @@ private fun ShortsLandscapeFeed(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(viewModel) {
-                detectTapGestures(
-                    onTap = { controlsVisible = !controlsVisible },
-                    onLongPress = { viewModel.beginHoldToSeek2x() },
-                    onPress = {
-                        tryAwaitRelease()
-                        viewModel.endHoldToSeek2x()
-                    }
-                )
-            }
+            .then(gestures.modifier)
     ) {
         // Single shared player surface behind the horizontal pager. Page
         // backdrops are transparent while the active Short's video is ready,
@@ -1400,31 +1429,18 @@ private fun ShortsLandscapeFeed(
             }
         }
 
-        if (player.fastForwarding) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0x99000000))
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = EmbyDesign.colors.accentBright,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = formatHoldSpeed(player.fastForwardSpeed),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White
-                    )
-                }
-            }
-        }
+        ShortsSpeedIndicator(
+            fastForwarding = player.fastForwarding && playerSettings.showGestureIndicators,
+            speed = player.fastForwardSpeed,
+            modifier = Modifier.align(Alignment.Center)
+        )
+
+        ShortsGestureIndicatorLayer(
+            feedback = gestures.feedback,
+            landscape = true,
+            controlsPosition = playerSettings.landscapeControlsPosition,
+            modifier = Modifier.fillMaxSize()
+        )
 
         AnimatedVisibility(
             visible = controlsVisible || showingEnd,
@@ -1483,49 +1499,70 @@ private fun ShortsLandscapeFeed(
             }
 
             AnimatedVisibility(
-                visible = controlsVisible,
+                visible = controlsVisible && playerSettings.showPlaybackControls,
                 enter = fadeIn(tween(160)),
                 exit = fadeOut(tween(240)),
-                modifier = Modifier.align(Alignment.BottomEnd)
+                modifier = Modifier.fillMaxSize()
             ) {
-                Column(
+                val onRight = playerSettings.landscapeControlsPosition == ShortsLandscapeControlsPosition.RIGHT
+                Box(
                     modifier = Modifier
+                        .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.displayCutout)
-                        .navigationBarsPadding()
-                        .padding(end = 8.dp, bottom = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(top = 56.dp, bottom = EmbyDesign.spacing.md)
                 ) {
-                    ShortsActionButton(
-                        icon = if (player.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        label = if (player.playing) "Pause" else "Play",
-                        onClick = {
-                            viewModel.togglePlayPause()
-                            controlsVisible = true
-                        }
-                    )
-                    ShortsActionButton(
-                        icon = if (player.muted) Icons.AutoMirrored.Rounded.VolumeOff
-                        else Icons.AutoMirrored.Rounded.VolumeUp,
-                        label = if (player.muted) "Unmute" else "Mute",
-                        onClick = {
-                            viewModel.toggleMute()
-                            controlsVisible = true
-                        }
-                    )
-                    ShortsActionButton(
-                        icon = Icons.Rounded.Info,
-                        label = "Details",
-                        onClick = {
-                            controlsVisible = true
-                            onOpenDetails(currentEntry.item.id)
-                        }
-                    )
-                    ShortsActionButton(
-                        icon = Icons.Rounded.VideoLibrary,
-                        label = "Libraries",
-                        onClick = onOpenLibraries
-                    )
+                    // Landscape action column: vertically centered on the right
+                    // edge by default, compact icon-only buttons with 48 dp
+                    // touch targets, kept clear of the top bar and bottom bar.
+                    Column(
+                        modifier = Modifier
+                            .align(if (onRight) Alignment.CenterEnd else Alignment.CenterStart)
+                            .padding(
+                                start = if (onRight) 0.dp else EmbyDesign.spacing.md,
+                                end = if (onRight) EmbyDesign.spacing.md else 0.dp
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(playerSettings.controlSpacing.spacingDp.dp)
+                    ) {
+                        ShortsActionButton(
+                            icon = if (player.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            label = if (player.playing) "Pause" else "Play",
+                            scale = playerSettings.controlScale.scale,
+                            showLabel = false,
+                            onClick = {
+                                viewModel.togglePlayPause()
+                                controlsVisible = true
+                            }
+                        )
+                        ShortsActionButton(
+                            icon = if (player.muted) Icons.AutoMirrored.Rounded.VolumeOff
+                            else Icons.AutoMirrored.Rounded.VolumeUp,
+                            label = if (player.muted) "Unmute" else "Mute",
+                            scale = playerSettings.controlScale.scale,
+                            showLabel = false,
+                            onClick = {
+                                viewModel.toggleMute()
+                                controlsVisible = true
+                            }
+                        )
+                        ShortsActionButton(
+                            icon = Icons.Rounded.Info,
+                            label = "Details",
+                            scale = playerSettings.controlScale.scale,
+                            showLabel = false,
+                            onClick = {
+                                controlsVisible = true
+                                onOpenDetails(currentEntry.item.id)
+                            }
+                        )
+                        ShortsActionButton(
+                            icon = Icons.Rounded.VideoLibrary,
+                            label = "Libraries",
+                            scale = playerSettings.controlScale.scale,
+                            showLabel = false,
+                            onClick = onOpenLibraries
+                        )
+                    }
                 }
             }
 
@@ -1735,13 +1772,14 @@ private fun ShortsLandscapeEndPage(
     onBack: () -> Unit,
     backLabel: String
 ) {
+    val bottomInset = LocalEmbyContentBottomInset.current
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(EmbyDesign.colors.background)
             .windowInsetsPadding(WindowInsets.displayCutout)
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = EmbyDesign.spacing.xxl)
+            .padding(bottom = bottomInset),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -1856,13 +1894,7 @@ private fun formatPlaybackMillis(ms: Long): String {
     }
 }
 
-private fun formatHoldSpeed(speed: Float): String {
-    val safe = if (speed.isFinite() && speed > 1f) speed else 2f
-    return if (safe % 1f == 0f) "${safe.toInt()}× speed"
-    else String.format(Locale.US, "%.1f× speed", safe)
-}
-
-private fun Context.findActivity(): Activity? {
+internal fun Context.findActivity(): Activity? {
     var current: Context? = this
     while (current is ContextWrapper) {
         if (current is Activity) return current
@@ -1871,5 +1903,4 @@ private fun Context.findActivity(): Activity? {
     return current as? Activity
 }
 
-private const val CONTROLS_AUTO_HIDE_MS = 3_600L
 private const val PROGRESS_UPDATE_MS = 250L

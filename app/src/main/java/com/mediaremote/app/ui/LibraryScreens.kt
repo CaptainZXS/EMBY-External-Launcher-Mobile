@@ -339,7 +339,10 @@ fun LibraryRouteScreen(
     viewTitle: String,
     collectionType: String,
     session: SessionState.Active,
-    onOpenDetails: (String) -> Unit
+    onOpenDetails: (String) -> Unit,
+    parentId: String = "",
+    onOpenFolder: (String, String, String, String) -> Unit,
+    onNavigateBack: (() -> Unit)? = null
 ) {
     if (collectionType.equals("music", true)) {
         MusicBrowserScreen(
@@ -354,7 +357,10 @@ fun LibraryRouteScreen(
             initialTitle = viewTitle,
             collectionType = collectionType,
             session = session,
-            onOpenDetails = onOpenDetails
+            onOpenDetails = onOpenDetails,
+            initialParentId = parentId,
+            onOpenFolder = onOpenFolder,
+            onNavigateBack = onNavigateBack
         )
     }
 }
@@ -369,24 +375,51 @@ fun LibraryBrowserScreen(
     initialTitle: String,
     collectionType: String,
     session: SessionState.Active,
-    onOpenDetails: (String) -> Unit
+    onOpenDetails: (String) -> Unit,
+    initialParentId: String = "",
+    onOpenFolder: ((String, String, String, String) -> Unit)? = null,
+    onNavigateBack: (() -> Unit)? = null
 ) {
-    val viewModel = appViewModel(key = "library-$viewId-$collectionType") {
-        LibraryViewModel(it.repository, it.preferences, viewId, initialTitle, collectionType)
+    val viewModel = appViewModel(key = "library-$viewId-$collectionType-$initialParentId") {
+        LibraryViewModel(
+            it.repository,
+            it.preferences,
+            viewId,
+            initialTitle,
+            collectionType,
+            initialParentId
+        )
     }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val serverUrl = session.session.serverUrl
     val token = session.session.accessToken
     val bottomInset = LocalEmbyContentBottomInset.current
 
-    BackHandler(enabled = state.stack.size > 1) { viewModel.navigateBack() }
+    // Nested folders are real NavController destinations when the host wires
+    // onOpenFolder; the ViewModel stack remains only as a legacy fallback.
+    if (onNavigateBack != null) {
+        BackHandler(enabled = state.stack.size > 1) { onNavigateBack() }
+    } else {
+        BackHandler(enabled = state.stack.size > 1) { viewModel.navigateBack() }
+    }
     OnLifecycleResume { viewModel.refresh() }
+
+    val openFolder: (EmbyItem) -> Unit = { item ->
+        if (onOpenFolder != null) {
+            onOpenFolder(viewId, item.id, item.name, collectionType)
+        } else {
+            viewModel.enterFolder(item)
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         LibraryContextToolbar(
             state = state,
             sortOptions = viewModel.sorts,
-            onBack = { viewModel.navigateBack() },
+            onBack = {
+                if (onNavigateBack != null && state.stack.size > 1) onNavigateBack()
+                else viewModel.navigateBack()
+            },
             onSearchToggle = { viewModel.setSearchActive(!state.searchActive) },
             onSearchQuery = { viewModel.onSearchQueryChanged(it) },
             onSearchSubmit = { viewModel.submitSearch() },
@@ -477,7 +510,7 @@ fun LibraryBrowserScreen(
                                 serverUrl = serverUrl,
                                 accessToken = token,
                                 onClick = {
-                                    if (isBrowsableFolder(item) && !isLibraryEntry(item)) viewModel.enterFolder(item)
+                                    if (isBrowsableFolder(item) && !isLibraryEntry(item)) openFolder(item)
                                     else onOpenDetails(item.id)
                                 },
                                 modifier = Modifier.fillMaxWidth(),
@@ -519,7 +552,7 @@ fun LibraryBrowserScreen(
                                 accessToken = token,
                                 artworkSize = state.artworkSize,
                                 onClick = {
-                                    if (isBrowsableFolder(item) && !isLibraryEntry(item)) viewModel.enterFolder(item)
+                                    if (isBrowsableFolder(item) && !isLibraryEntry(item)) openFolder(item)
                                     else onOpenDetails(item.id)
                                 }
                             )

@@ -99,6 +99,7 @@ class ShortsPlaybackController(
     private var hostPaused = false
     private var resumeAfterHostPause = false
     private var fastForwarding = false
+    private var speedBeforeHold = 1f
     private var generation = 0
 
     private val infoCache = LinkedHashMap<String, PlaybackInfoResult>()
@@ -239,6 +240,7 @@ class ShortsPlaybackController(
         exo.stop()
         exo.setPlaybackSpeed(1f)
         fastForwarding = false
+        speedBeforeHold = 1f
         generation++
         val requestGeneration = generation
         currentEntry = entry
@@ -337,6 +339,7 @@ class ShortsPlaybackController(
         stopProgressTicker()
         finishSession(reportStop = true)
         fastForwarding = false
+        speedBeforeHold = 1f
         generation++
         player?.let { exo ->
             try {
@@ -415,33 +418,48 @@ class ShortsPlaybackController(
     }
 
     /**
-     * Tap-and-hold fast-forward: play the active video at [speed] while the
+     * Tap-and-hold temporary speed: play the active video at [speed] while the
      * gesture is held. Only applies to an active, non-ended playback; the
-     * previous speed is restored by [endFastForward2x].
+     * previous playback speed is captured once and restored by
+     * [endFastForward2x]. Repeated calls while already held are ignored so
+     * multiple gestures cannot stack speed changes.
      */
     fun beginFastForward2x(speed: Float = FAST_FORWARD_SPEED) {
         val exo = player ?: return
+        if (fastForwarding) return
         if (_state.value.activeItemId == null || _state.value.error != null) return
+        if (exo.playbackState == Player.STATE_ENDED || exo.playbackState == Player.STATE_IDLE) return
         val applied = if (speed.isFinite() && speed > 1f) speed else FAST_FORWARD_SPEED
+        val previous = exo.playbackParameters.speed
+        speedBeforeHold = if (previous.isFinite() && previous > 0f) previous else 1f
         fastForwarding = true
         exo.setPlaybackSpeed(applied)
         _state.value = _state.value.copy(fastForwarding = true, fastForwardSpeed = applied)
     }
 
-    /** Restore normal playback speed when the hold gesture ends. */
+    /** Restore the pre-hold playback speed when the hold gesture ends or is cancelled. */
     fun endFastForward2x() {
         val wasForwarding = fastForwarding
+        val restoreSpeed = if (speedBeforeHold.isFinite() && speedBeforeHold > 0f) speedBeforeHold else 1f
         fastForwarding = false
+        speedBeforeHold = 1f
         val exo = player
-        if (exo != null && exo.playbackParameters.speed != 1f) {
-            exo.setPlaybackSpeed(1f)
+        if (exo != null) {
+            try {
+                if (exo.playbackParameters.speed != restoreSpeed) {
+                    exo.setPlaybackSpeed(restoreSpeed)
+                }
+            } catch (_: Exception) {
+            }
         }
         if (wasForwarding || _state.value.fastForwarding) {
-            _state.value = _state.value.copy(fastForwarding = false, fastForwardSpeed = 1f)
+            _state.value = _state.value.copy(fastForwarding = false, fastForwardSpeed = restoreSpeed)
         }
     }
 
     fun pauseForHost() {
+        // Interruptions must never leave temporary speed active.
+        endFastForward2x()
         hostPaused = true
         val exo = player ?: return
         val wasActive = exo.playWhenReady || exo.isPlaying
@@ -498,6 +516,7 @@ class ShortsPlaybackController(
         stopProgressTicker()
         finishSession(reportStop = true)
         fastForwarding = false
+        speedBeforeHold = 1f
         for (job in prefetchJobs.values) job.cancel()
         prefetchJobs.clear()
         infoCache.clear()

@@ -3,10 +3,12 @@ package com.mediaremote.app
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Destination kinds supported by the data-driven main navigation. */
+/** Destination kinds supported by the data-driven bottom navigation bar. */
 enum class NavDestinationKind(val key: String) {
     HOME("home"),
     LIBRARIES("libraries"),
+    SHORTS("shorts"),
+    HORIZONTAL("horizontal"),
     SETTINGS("settings"),
     LIBRARY("library");
 
@@ -18,8 +20,9 @@ enum class NavDestinationKind(val key: String) {
 }
 
 /**
- * One customizable main-navigation entry. Core destinations (Home, Libraries,
- * Settings) use stable ids; library shortcuts use `library:<Emby view id>`.
+ * One customizable bottom-navigation entry. Core destinations (Home, Libraries,
+ * Shorts, Horizontal, Settings) use stable ids; library shortcuts use
+ * `library:<Emby view id>`.
  */
 data class NavDestinationPreference(
     val id: String,
@@ -32,33 +35,80 @@ data class NavDestinationPreference(
 )
 
 /**
+ * One rendered slot in the bottom navigation bar. When the host reports that
+ * the user can navigate back, the currently active destination (or, on a
+ * nested page, the originating destination) is replaced by a [isBack] slot.
+ */
+data class NavBarSlot(
+    val id: String,
+    val label: String,
+    val kind: NavDestinationKind?,
+    val route: String,
+    val isBack: Boolean = false,
+    val selected: Boolean = false,
+    val libraryViewId: String = "",
+    val collectionType: String = ""
+)
+
+/**
  * Pure navigation customization rules shared by the bottom navigation bar,
- * Settings → Navigation, and the unit tests.
+ * Settings → Navigation Bar, and the unit tests.
  *
- * The bottom bar stays compact: Home is always available, and at most
- * [MAX_ENABLED] destinations can be shown at once. All ordering/visibility
+ * The bottom bar stays compact: Home is always present and enabled, at most
+ * [MAX_ENABLED] destinations can be shown at once, and all ordering/visibility
  * choices persist locally and never depend on Emby authentication state.
  */
 object NavCustomizationRules {
     const val HOME_ID = "home"
     const val LIBRARIES_ID = "libraries"
+    const val SHORTS_ID = "shorts"
+    const val HORIZONTAL_ID = "horizontal"
     const val SETTINGS_ID = "settings"
+    const val BACK_ID = "back"
     const val MAX_ENABLED = 5
-    const val MAX_ENTRIES = 8
+    const val MAX_ENTRIES = 12
 
+    const val ROUTE_HOME = "home"
+    const val ROUTE_LIBRARIES = "libraries"
+    const val ROUTE_SHORTS = "shorts"
+    const val ROUTE_HORIZONTAL = "horizontal"
+    const val ROUTE_SETTINGS = "settings"
+    const val ROUTE_LIBRARY_PATTERN = "library/{viewId}?title={title}&collectionType={collectionType}&parentId={parentId}"
+
+    /**
+     * Default bar: Home, Libraries, Shorts (vertical), Horizontal (landscape)
+     * and Settings. Both feeds are first-class destinations.
+     */
     fun defaultEntries(): List<NavDestinationPreference> = listOf(
-        NavDestinationPreference(HOME_ID, "Home", NavDestinationKind.HOME, "home", enabled = true),
-        NavDestinationPreference(LIBRARIES_ID, "Libraries", NavDestinationKind.LIBRARIES, "libraries", enabled = true),
-        NavDestinationPreference(SETTINGS_ID, "Settings", NavDestinationKind.SETTINGS, "settings", enabled = true)
+        NavDestinationPreference(HOME_ID, "Home", NavDestinationKind.HOME, ROUTE_HOME, enabled = true),
+        NavDestinationPreference(LIBRARIES_ID, "Libraries", NavDestinationKind.LIBRARIES, ROUTE_LIBRARIES, enabled = true),
+        NavDestinationPreference(SHORTS_ID, "Shorts", NavDestinationKind.SHORTS, ROUTE_SHORTS, enabled = true),
+        NavDestinationPreference(HORIZONTAL_ID, "Horizontal", NavDestinationKind.HORIZONTAL, ROUTE_HORIZONTAL, enabled = true),
+        NavDestinationPreference(SETTINGS_ID, "Settings", NavDestinationKind.SETTINGS, ROUTE_SETTINGS, enabled = true)
     )
+
+    fun defaultLabel(kind: NavDestinationKind): String = when (kind) {
+        NavDestinationKind.HOME -> "Home"
+        NavDestinationKind.LIBRARIES -> "Libraries"
+        NavDestinationKind.SHORTS -> "Shorts"
+        NavDestinationKind.HORIZONTAL -> "Horizontal"
+        NavDestinationKind.SETTINGS -> "Settings"
+        NavDestinationKind.LIBRARY -> "Library"
+    }
 
     fun libraryId(viewId: String): String = "library:${viewId.trim()}"
 
-    fun libraryRoute(viewId: String, title: String, collectionType: String): String {
+    fun libraryRoute(
+        viewId: String,
+        title: String,
+        collectionType: String,
+        parentId: String = ""
+    ): String {
         val id = EmbyFormat.encode(viewId)
         val encodedTitle = EmbyFormat.encode(title)
         val encodedType = EmbyFormat.encode(collectionType)
-        return "library/$id?title=$encodedTitle&collectionType=$encodedType"
+        val base = "library/$id?title=$encodedTitle&collectionType=$encodedType"
+        return if (parentId.isBlank()) base else "$base&parentId=${EmbyFormat.encode(parentId)}"
     }
 
     fun libraryEntry(view: EmbyItem, enabled: Boolean = true): NavDestinationPreference? {
@@ -75,9 +125,26 @@ object NavCustomizationRules {
         )
     }
 
+    /** Canonical route for a destination; saved routes are always regenerated. */
+    private fun canonicalRoute(
+        kind: NavDestinationKind,
+        libraryViewId: String,
+        label: String,
+        collectionType: String
+    ): String = when (kind) {
+        NavDestinationKind.HOME -> ROUTE_HOME
+        NavDestinationKind.LIBRARIES -> ROUTE_LIBRARIES
+        NavDestinationKind.SHORTS -> ROUTE_SHORTS
+        NavDestinationKind.HORIZONTAL -> ROUTE_HORIZONTAL
+        NavDestinationKind.SETTINGS -> ROUTE_SETTINGS
+        NavDestinationKind.LIBRARY -> libraryRoute(libraryViewId, label, collectionType)
+    }
+
     /**
      * Normalize a saved list: drop malformed/duplicate entries, keep Home
-     * present and enabled, clamp visibility to [MAX_ENABLED], and cap total size.
+     * present and enabled, migrate layouts saved before Shorts/Horizontal
+     * existed by appending any missing core destinations, regenerate canonical
+     * routes, clamp visibility to [MAX_ENABLED], and cap total size.
      */
     fun sanitize(entries: List<NavDestinationPreference>): List<NavDestinationPreference> {
         val cleaned = mutableListOf<NavDestinationPreference>()
@@ -87,28 +154,12 @@ object NavCustomizationRules {
             if (id.isEmpty() || !seen.add(id)) continue
             val kind = raw.kind
             if (kind == NavDestinationKind.LIBRARY && raw.libraryViewId.isBlank()) continue
-            val label = raw.label.trim().ifBlank {
-                when (kind) {
-                    NavDestinationKind.HOME -> "Home"
-                    NavDestinationKind.LIBRARIES -> "Libraries"
-                    NavDestinationKind.SETTINGS -> "Settings"
-                    NavDestinationKind.LIBRARY -> "Library"
-                }
-            }
-            val route = raw.route.trim().ifBlank {
-                when (kind) {
-                    NavDestinationKind.HOME -> "home"
-                    NavDestinationKind.LIBRARIES -> "libraries"
-                    NavDestinationKind.SETTINGS -> "settings"
-                    NavDestinationKind.LIBRARY ->
-                        libraryRoute(raw.libraryViewId, label, raw.collectionType)
-                }
-            }
+            val label = raw.label.trim().ifBlank { defaultLabel(kind) }
             cleaned.add(
                 raw.copy(
                     id = id,
                     label = label,
-                    route = route,
+                    route = canonicalRoute(kind, raw.libraryViewId, label, raw.collectionType),
                     enabled = if (kind == NavDestinationKind.HOME) true else raw.enabled
                 )
             )
@@ -117,10 +168,27 @@ object NavCustomizationRules {
         if (cleaned.none { it.kind == NavDestinationKind.HOME }) {
             cleaned.add(0, defaultEntries().first())
         }
-        // Keep only the first MAX_ENABLED enabled entries; others become hidden
-        // (still editable in Customize Navigation) rather than silently dropped.
+        // Older saved layouts only contained Home/Libraries/Settings (plus
+        // library shortcuts). Append newly introduced core destinations so they
+        // are immediately editable in Settings and appear when slots are free.
+        for (core in defaultEntries()) {
+            if (cleaned.none { it.kind == core.kind }) {
+                cleaned.add(core)
+            }
+        }
+        val coreKinds = defaultEntries().map { it.kind }.toSet()
+        val bounded = if (cleaned.size <= MAX_ENTRIES) {
+            cleaned
+        } else {
+            // Keep every core destination; trim only surplus library shortcuts.
+            val kept = cleaned.filter { it.kind in coreKinds }.toMutableList()
+            cleaned.forEach { entry ->
+                if (entry.kind !in coreKinds && kept.size < MAX_ENTRIES) kept.add(entry)
+            }
+            kept
+        }
         var enabledCount = 0
-        return cleaned.map { entry ->
+        val clamped = bounded.map { entry ->
             if (!entry.enabled) entry
             else if (enabledCount < MAX_ENABLED) {
                 enabledCount++
@@ -128,7 +196,15 @@ object NavCustomizationRules {
             } else {
                 entry.copy(enabled = false)
             }
+        }.toMutableList()
+        // Home is locked on even when the user reordered it to the end.
+        val homeIndex = clamped.indexOfFirst { it.kind == NavDestinationKind.HOME }
+        if (homeIndex >= 0 && !clamped[homeIndex].enabled) {
+            val excess = clamped.indexOfLast { it.enabled && it.kind != NavDestinationKind.HOME }
+            if (excess >= 0) clamped[excess] = clamped[excess].copy(enabled = false)
+            clamped[homeIndex] = clamped[homeIndex].copy(enabled = true)
         }
+        return clamped
     }
 
     fun visible(entries: List<NavDestinationPreference>): List<NavDestinationPreference> =
@@ -233,6 +309,96 @@ object NavCustomizationRules {
     }
 
     fun restoreDefaults(): List<NavDestinationPreference> = defaultEntries()
+
+    // ------------------------------------------------------------------ bottom bar state
+
+    /**
+     * Resolve which enabled destination best represents [route]. A library
+     * route maps to the matching library shortcut when one is shown, otherwise
+     * to the Libraries destination. Nested pages (details, search, offline,
+     * customize) return null so the caller can fall back to the previous entry.
+     */
+    fun destinationIdForRoute(
+        visible: List<NavDestinationPreference>,
+        route: String?,
+        libraryViewId: String? = null
+    ): String? = when (route) {
+        ROUTE_HOME -> HOME_ID
+        ROUTE_LIBRARIES -> LIBRARIES_ID
+        ROUTE_SHORTS -> SHORTS_ID
+        ROUTE_HORIZONTAL -> HORIZONTAL_ID
+        ROUTE_SETTINGS -> SETTINGS_ID
+        ROUTE_LIBRARY_PATTERN ->
+            visible.firstOrNull {
+                it.kind == NavDestinationKind.LIBRARY &&
+                    !libraryViewId.isNullOrBlank() &&
+                    it.libraryViewId == libraryViewId
+            }?.id ?: LIBRARIES_ID
+        else -> null
+    }
+
+    /**
+     * The destination slot that currently owns the screen. For a nested page
+     * the previous destination on the back stack identifies where the Back
+     * button should appear.
+     */
+    fun activeDestinationId(
+        visible: List<NavDestinationPreference>,
+        currentRoute: String?,
+        currentLibraryViewId: String? = null,
+        previousRoute: String? = null,
+        previousLibraryViewId: String? = null
+    ): String? =
+        destinationIdForRoute(visible, currentRoute, currentLibraryViewId)
+            ?: destinationIdForRoute(visible, previousRoute, previousLibraryViewId)
+
+    /**
+     * Slots to render in the bottom bar. With somewhere to go back to, the
+     * active destination slot (or Home for nested pages) becomes a single Back
+     * button in the same position; without history the active destination is
+     * shown selected.
+     */
+    fun barSlots(
+        entries: List<NavDestinationPreference>,
+        activeDestinationId: String?,
+        canGoBack: Boolean
+    ): List<NavBarSlot> {
+        val visible = visible(entries)
+        if (visible.isEmpty()) return emptyList()
+        val backIndex = if (!canGoBack) {
+            -1
+        } else {
+            val activeIndex = visible.indexOfFirst { it.id == activeDestinationId }
+            if (activeIndex >= 0) {
+                activeIndex
+            } else {
+                visible.indexOfFirst { it.id == HOME_ID }.let { if (it >= 0) it else 0 }
+            }
+        }
+        return visible.mapIndexed { index, entry ->
+            if (index == backIndex) {
+                NavBarSlot(
+                    id = BACK_ID,
+                    label = "Back",
+                    kind = null,
+                    route = "",
+                    isBack = true,
+                    selected = false
+                )
+            } else {
+                NavBarSlot(
+                    id = entry.id,
+                    label = entry.label,
+                    kind = entry.kind,
+                    route = entry.route,
+                    isBack = false,
+                    selected = !canGoBack && entry.id == activeDestinationId,
+                    libraryViewId = entry.libraryViewId,
+                    collectionType = entry.collectionType
+                )
+            }
+        }
+    }
 }
 
 /** JSON persistence for navigation customization. */

@@ -1,5 +1,6 @@
 package com.mediaremote.app
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,16 +44,31 @@ class NavCustomizationTest {
         )!!
 
     @Test
-    fun defaultNavigationIsHomeLibrariesSettings() {
+    fun defaultNavigationIncludesHomeLibrariesShortsHorizontalAndSettings() {
         val entries = NavCustomizationRules.defaultEntries()
         assertEquals(
-            listOf(NavDestinationKind.HOME, NavDestinationKind.LIBRARIES, NavDestinationKind.SETTINGS),
+            listOf(
+                NavDestinationKind.HOME,
+                NavDestinationKind.LIBRARIES,
+                NavDestinationKind.SHORTS,
+                NavDestinationKind.HORIZONTAL,
+                NavDestinationKind.SETTINGS
+            ),
             entries.map { it.kind }
         )
-        assertEquals(listOf("Home", "Libraries", "Settings"), entries.map { it.label })
+        assertEquals(
+            listOf("Home", "Libraries", "Shorts", "Horizontal", "Settings"),
+            entries.map { it.label }
+        )
+        assertEquals(
+            listOf("home", "libraries", "shorts", "horizontal", "settings"),
+            entries.map { it.route }
+        )
         assertTrue(entries.all { it.enabled })
         assertEquals(entries, NavCustomizationRules.visible(entries))
         assertTrue(NavCustomizationRules.isLocked(entries, NavCustomizationRules.HOME_ID))
+        assertFalse(NavCustomizationRules.isLocked(entries, NavCustomizationRules.SHORTS_ID))
+        assertFalse(NavCustomizationRules.isLocked(entries, NavCustomizationRules.HORIZONTAL_ID))
     }
 
     @Test
@@ -66,8 +82,19 @@ class NavCustomizationTest {
         assertNotNull(sanitized.firstOrNull { it.id == NavCustomizationRules.HOME_ID })
         assertTrue(sanitized.first { it.id == NavCustomizationRules.HOME_ID }.enabled)
         assertEquals(1, sanitized.count { it.id == "settings" })
-        assertEquals(2, sanitized.size)
         assertTrue(sanitized.none { it.id.isBlank() })
+        // Missing core destinations are appended so they stay editable.
+        assertEquals(5, sanitized.size)
+        assertEquals(
+            setOf(
+                NavDestinationKind.HOME,
+                NavDestinationKind.LIBRARIES,
+                NavDestinationKind.SHORTS,
+                NavDestinationKind.HORIZONTAL,
+                NavDestinationKind.SETTINGS
+            ),
+            sanitized.map { it.kind }.toSet()
+        )
     }
 
     @Test
@@ -86,22 +113,49 @@ class NavCustomizationTest {
             )
         }
         val sanitized = NavCustomizationRules.sanitize(entries)
-        assertEquals(7, sanitized.size)
+        assertEquals(9, sanitized.size)
         assertEquals(5, sanitized.count { it.enabled })
         assertEquals(5, NavCustomizationRules.enabledCount(sanitized))
-        // Hidden extras remain editable in Customize Navigation.
-        assertEquals(2, sanitized.count { !it.enabled })
+        // Hidden extras remain editable in Settings → Navigation Bar.
+        assertEquals(4, sanitized.count { !it.enabled })
         assertEquals(5, NavCustomizationRules.visible(sanitized).size)
+    }
+
+    @Test
+    fun homeStaysEnabledEvenWhenReorderedLast() {
+        var entries = NavCustomizationRules.defaultEntries()
+        entries = NavCustomizationRules.move(entries, 0, entries.lastIndex)
+        assertEquals(NavCustomizationRules.HOME_ID, entries.last().id)
+        assertTrue(entries.last().enabled)
+        // Fill all five enabled slots with other destinations before Home.
+        val full = entries.map { if (it.kind == NavDestinationKind.HOME) it.copy(enabled = false) else it }
+        assertEquals(4, NavCustomizationRules.enabledCount(full))
+        val withExtra = NavCustomizationRules.sanitize(
+            full + NavDestinationPreference(
+                id = "library:lib-1",
+                label = "Movies",
+                kind = NavDestinationKind.LIBRARY,
+                route = NavCustomizationRules.libraryRoute("lib-1", "Movies", "movies"),
+                enabled = true,
+                libraryViewId = "lib-1",
+                collectionType = "movies"
+            )
+        )
+        assertTrue(withExtra.first { it.kind == NavDestinationKind.HOME }.enabled)
+        assertEquals(5, NavCustomizationRules.enabledCount(withExtra))
     }
 
     @Test
     fun moveReordersAndStoresVisibility() {
         val entries = NavCustomizationRules.defaultEntries()
         val moved = NavCustomizationRules.move(entries, 2, 0)
-        assertEquals(listOf("settings", "home", "libraries"), moved.map { it.id })
+        assertEquals(listOf("shorts", "home", "libraries", "horizontal", "settings"), moved.map { it.id })
         // Out of range targets are safely clamped.
-        assertEquals(listOf("libraries", "settings", "home"), NavCustomizationRules.move(entries, 0, 99).map { it.id })
-        assertEquals(entries, NavCustomizationRules.move(entries, 2, 99))
+        assertEquals(
+            listOf("libraries", "shorts", "horizontal", "settings", "home"),
+            NavCustomizationRules.move(entries, 0, 99).map { it.id }
+        )
+        assertEquals(entries, NavCustomizationRules.move(entries, 4, 99))
         assertEquals(entries, NavCustomizationRules.move(entries, -1, 0))
     }
 
@@ -110,25 +164,29 @@ class NavCustomizationTest {
         val entries = NavCustomizationRules.defaultEntries()
         assertEquals(entries, NavCustomizationRules.setEnabled(entries, NavCustomizationRules.HOME_ID, false))
         val hiddenSettings = NavCustomizationRules.setEnabled(entries, NavCustomizationRules.SETTINGS_ID, false)
-        assertEquals(2, NavCustomizationRules.enabledCount(hiddenSettings))
+        assertEquals(4, NavCustomizationRules.enabledCount(hiddenSettings))
         assertFalse(hiddenSettings.first { it.id == NavCustomizationRules.SETTINGS_ID }.enabled)
         val restored = NavCustomizationRules.setEnabled(hiddenSettings, NavCustomizationRules.SETTINGS_ID, true)
-        assertEquals(3, NavCustomizationRules.enabledCount(restored))
+        assertEquals(5, NavCustomizationRules.enabledCount(restored))
 
-        val full = NavCustomizationRules.sanitize(
-            entries + listOf(
+        val shortList = NavCustomizationRules.sanitize(
+            hiddenSettings + listOf(
                 navLibrary("lib-1", "Movies"),
                 navLibrary("lib-2", "TV")
             )
         )
-        assertEquals(5, NavCustomizationRules.enabledCount(full))
-        val hiddenMovies = full.map {
-            if (it.id == "library:lib-1") it.copy(enabled = false) else it
-        }
-        assertEquals(4, NavCustomizationRules.enabledCount(hiddenMovies))
-        val five = NavCustomizationRules.setEnabled(hiddenMovies, "library:lib-1", true)
-        assertEquals(5, NavCustomizationRules.enabledCount(five))
-        assertTrue(five.first { it.id == "library:lib-1" }.enabled)
+        // hiddenSettings had 4 enabled; lib-1 fills the fifth slot, lib-2 is hidden.
+        assertEquals(5, NavCustomizationRules.enabledCount(shortList))
+        assertTrue(shortList.first { it.id == "library:lib-1" }.enabled)
+        assertFalse(shortList.first { it.id == "library:lib-2" }.enabled)
+        // No free slot: cannot enable lib-2 until something else is hidden.
+        val blocked = NavCustomizationRules.setEnabled(shortList, "library:lib-2", true)
+        assertEquals(shortList, blocked)
+        val withSlot = NavCustomizationRules.setEnabled(shortList, "library:lib-1", false)
+        assertEquals(4, NavCustomizationRules.enabledCount(withSlot))
+        val enabled = NavCustomizationRules.setEnabled(withSlot, "library:lib-2", true)
+        assertTrue(enabled.first { it.id == "library:lib-2" }.enabled)
+        assertEquals(5, NavCustomizationRules.enabledCount(enabled))
     }
 
     private fun navLibrary(viewId: String, name: String): NavDestinationPreference =
@@ -145,8 +203,14 @@ class NavCustomizationTest {
     @Test
     fun addLibraryShortcutUsesRealViewIdAndRoute() {
         val movies = view("lib-movies", "Movies")
-        val updated = NavCustomizationRules.addLibraryShortcut(NavCustomizationRules.defaultEntries(), movies)
-        assertEquals(4, updated.size)
+        // Free one slot so the shortcut is shown immediately.
+        val base = NavCustomizationRules.setEnabled(
+            NavCustomizationRules.defaultEntries(),
+            NavCustomizationRules.SETTINGS_ID,
+            false
+        )
+        val updated = NavCustomizationRules.addLibraryShortcut(base, movies)
+        assertEquals(6, updated.size)
         val shortcut = updated.last()
         assertEquals("library:lib-movies", shortcut.id)
         assertEquals("Movies", shortcut.label)
@@ -164,23 +228,18 @@ class NavCustomizationTest {
     @Test
     fun addLibraryShortcutStoresHiddenWhenFiveAreShownAndThenEnables() {
         var entries = NavCustomizationRules.defaultEntries()
-        entries = NavCustomizationRules.addLibraryShortcut(entries, view("lib-1", "Movies"))
-        entries = NavCustomizationRules.addLibraryShortcut(entries, view("lib-2", "TV Shows", "tvshows"))
         assertEquals(5, NavCustomizationRules.enabledCount(entries))
         entries = NavCustomizationRules.addLibraryShortcut(entries, view("lib-3", "Music", "music"))
         val music = entries.first { it.id == "library:lib-3" }
         assertFalse("Sixth destination must start hidden", music.enabled)
-        assertTrue(NavCustomizationRules.canEnable(entries, music.id) == false)
+        assertFalse(NavCustomizationRules.canEnable(entries, music.id))
         assertEquals(5, NavCustomizationRules.enabledCount(entries))
 
-        val withSlot = NavCustomizationRules.setEnabled(
-            entries,
-            "library:lib-2",
-            false
-        )
+        val withSlot = NavCustomizationRules.setEnabled(entries, NavCustomizationRules.SETTINGS_ID, false)
         assertTrue(NavCustomizationRules.canEnable(withSlot, music.id))
         val enabled = NavCustomizationRules.setEnabled(withSlot, music.id, true)
         assertTrue(enabled.first { it.id == music.id }.enabled)
+        assertEquals(5, NavCustomizationRules.enabledCount(enabled))
     }
 
     @Test
@@ -222,7 +281,7 @@ class NavCustomizationTest {
             view("lib-movies", "Movies")
         )
         assertEquals(NavCustomizationRules.defaultEntries(), NavCustomizationRules.restoreDefaults())
-        assertTrue(entries.size > 3)
+        assertTrue(entries.size > NavCustomizationRules.defaultEntries().size)
     }
 
     @Test
@@ -247,7 +306,7 @@ class NavCustomizationTest {
         assertEquals(NavCustomizationRules.defaultEntries(), prefs.navLayout.value)
 
         val customized = NavCustomizationRules.addLibraryShortcut(
-            NavCustomizationRules.move(NavCustomizationRules.defaultEntries(), 2, 0),
+            NavCustomizationRules.move(NavCustomizationRules.defaultEntries(), 3, 0),
             view("lib-movies", "Movies")
         )
         prefs.setNavLayout(customized)
@@ -261,6 +320,176 @@ class NavCustomizationTest {
         prefs.resetNavLayout()
         assertEquals(NavCustomizationRules.defaultEntries(), prefs.navLayout.value)
         assertEquals(NavCustomizationRules.defaultEntries(), AppPreferences(store).navLayout.value)
+    }
+
+    @Test
+    fun shortsAndHorizontalVisibilityPersistsAndAppliesImmediately() {
+        val store = FakePreferenceStore()
+        val prefs = AppPreferences(store)
+        val hidden = NavCustomizationRules.setEnabled(
+            prefs.navLayout.value,
+            NavCustomizationRules.HORIZONTAL_ID,
+            false
+        )
+        val alsoHidden = NavCustomizationRules.setEnabled(
+            hidden,
+            NavCustomizationRules.SHORTS_ID,
+            false
+        )
+        prefs.setNavLayout(alsoHidden)
+        assertEquals(alsoHidden, prefs.navLayout.value)
+        assertFalse(prefs.navLayout.value.first { it.kind == NavDestinationKind.SHORTS }.enabled)
+        assertFalse(prefs.navLayout.value.first { it.kind == NavDestinationKind.HORIZONTAL }.enabled)
+
+        val restored = AppPreferences(store)
+        assertFalse(restored.navLayout.value.first { it.kind == NavDestinationKind.SHORTS }.enabled)
+        assertFalse(restored.navLayout.value.first { it.kind == NavDestinationKind.HORIZONTAL }.enabled)
+        val shownAgain = NavCustomizationRules.setEnabled(
+            restored.navLayout.value,
+            NavCustomizationRules.HORIZONTAL_ID,
+            true
+        )
+        restored.setNavLayout(shownAgain)
+        assertTrue(AppPreferences(store).navLayout.value.first { it.kind == NavDestinationKind.HORIZONTAL }.enabled)
+    }
+
+    @Test
+    fun legacyLayoutMigrationAddsCoreDestinationsAndCanonicalRoutes() {
+        val legacy = JSONArray()
+            .put(JSONObject().put("id", "settings").put("label", "Settings").put("kind", "settings")
+                .put("route", "movies").put("enabled", true))
+            .put(JSONObject().put("id", "home").put("label", "Home").put("kind", "home")
+                .put("route", "home").put("enabled", true))
+            .put(JSONObject().put("id", "libraries").put("label", "Libraries").put("kind", "libraries")
+                .put("route", "libraries").put("enabled", true))
+        val decoded = NavLayoutCodec.decode(legacy.toString())
+        assertNotNull(decoded)
+        val entries = decoded!!
+        assertEquals(
+            listOf("settings", "home", "libraries", "shorts", "horizontal"),
+            entries.map { it.id }
+        )
+        // Arbitrary stored routes are regenerated from the destination kind.
+        assertEquals("settings", entries.first { it.id == "settings" }.route)
+        assertTrue(entries.all { it.enabled })
+    }
+
+    @Test
+    fun bottomBarShowsSelectedHomeWithoutHistory() {
+        val slots = NavCustomizationRules.barSlots(
+            entries = NavCustomizationRules.defaultEntries(),
+            activeDestinationId = NavCustomizationRules.HOME_ID,
+            canGoBack = false
+        )
+        assertEquals(
+            listOf("home", "libraries", "shorts", "horizontal", "settings"),
+            slots.map { it.id }
+        )
+        assertTrue(slots.first().selected)
+        assertTrue(slots.none { it.isBack })
+        assertTrue(slots.none { it.selected && it.id != NavCustomizationRules.HOME_ID })
+    }
+
+    @Test
+    fun bottomBarReplacesActiveDestinationWithBackInSameSlot() {
+        val slots = NavCustomizationRules.barSlots(
+            entries = NavCustomizationRules.defaultEntries(),
+            activeDestinationId = NavCustomizationRules.HORIZONTAL_ID,
+            canGoBack = true
+        )
+        assertEquals(
+            listOf("home", "libraries", "shorts", "back", "settings"),
+            slots.map { it.id }
+        )
+        val back = slots[3]
+        assertTrue(back.isBack)
+        assertEquals("Back", back.label)
+        assertTrue(slots.none { it.selected })
+    }
+
+    @Test
+    fun bottomBarShowsBackInHomeSlotForNestedPages() {
+        val slots = NavCustomizationRules.barSlots(
+            entries = NavCustomizationRules.defaultEntries(),
+            activeDestinationId = null,
+            canGoBack = true
+        )
+        assertEquals("back", slots.first().id)
+        assertEquals(5, slots.size)
+        assertEquals(
+            listOf("back", "libraries", "shorts", "horizontal", "settings"),
+            slots.map { it.id }
+        )
+    }
+
+    @Test
+    fun activeDestinationResolvesLibraryRoutesAndNestedOrigins() {
+        val entries = NavCustomizationRules.setEnabled(
+            NavCustomizationRules.addLibraryShortcut(
+                NavCustomizationRules.setEnabled(
+                    NavCustomizationRules.defaultEntries(),
+                    NavCustomizationRules.SETTINGS_ID,
+                    false
+                ),
+                view("lib-movies", "Movies")
+            ),
+            NavCustomizationRules.HORIZONTAL_ID,
+            false
+        )
+        val visible = NavCustomizationRules.visible(entries)
+        val shortcutId = NavCustomizationRules.libraryId("lib-movies")
+        assertEquals(
+            shortcutId,
+            NavCustomizationRules.activeDestinationId(
+                visible,
+                NavCustomizationRules.ROUTE_LIBRARY_PATTERN,
+                "lib-movies"
+            )
+        )
+        assertEquals(
+            NavCustomizationRules.LIBRARIES_ID,
+            NavCustomizationRules.activeDestinationId(
+                visible,
+                NavCustomizationRules.ROUTE_LIBRARY_PATTERN,
+                "some-other-library"
+            )
+        )
+        // Nested details page inherits the destination it was opened from.
+        assertEquals(
+            NavCustomizationRules.HOME_ID,
+            NavCustomizationRules.activeDestinationId(
+                visible,
+                "details/{itemId}",
+                null,
+                NavCustomizationRules.ROUTE_HOME,
+                null
+            )
+        )
+        assertEquals(
+            NavCustomizationRules.LIBRARIES_ID,
+            NavCustomizationRules.activeDestinationId(
+                visible,
+                "details/{itemId}",
+                null,
+                NavCustomizationRules.ROUTE_LIBRARY_PATTERN,
+                "some-other-library"
+            )
+        )
+        assertEquals(
+            NavCustomizationRules.SHORTS_ID,
+            NavCustomizationRules.activeDestinationId(
+                visible,
+                NavCustomizationRules.ROUTE_SHORTS,
+                null
+            )
+        )
+    }
+
+    @Test
+    fun libraryFolderRouteEmbedsParentIdForRealBackStack() {
+        val folderRoute = NavCustomizationRules.libraryRoute("lib-movies", "Action", "movies", "folder-42")
+        assertEquals("library/lib-movies?title=Action&collectionType=movies&parentId=folder-42", folderRoute)
+        assertTrue(folderRoute.startsWith("library/lib-movies?"))
     }
 
     @Test

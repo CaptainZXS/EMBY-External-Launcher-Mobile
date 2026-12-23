@@ -6,9 +6,9 @@ import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Movie
@@ -67,8 +68,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -85,7 +88,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.mediaremote.app.ui.AuthScreen
-import com.mediaremote.app.ui.CategoryScreen
 import com.mediaremote.app.ui.CustomizeHomeScreen
 import com.mediaremote.app.ui.DetailsScreen
 import com.mediaremote.app.ui.HomeScreen
@@ -111,8 +113,8 @@ import com.mediaremote.app.ui.design.EmbyTopBar
 import com.mediaremote.app.ui.theme.GlassLevel
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
-import com.mediaremote.app.ui.design.FloatingShortsButton
 import com.mediaremote.app.ui.theme.EmbyDesign
+import com.mediaremote.app.ui.theme.EmbyInsets
 import com.mediaremote.app.ui.theme.EmbyLauncherTheme
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -134,31 +136,24 @@ class LauncherActivity : ComponentActivity() {
 }
 
 private object Routes {
-    const val HOME = "home"
-    const val MOVIES = "movies"
-    const val TV = "tv"
-    const val MUSIC = "music"
-    const val LIBRARIES = "libraries"
-    const val SETTINGS = "settings"
+    const val HOME = NavCustomizationRules.ROUTE_HOME
+    const val LIBRARIES = NavCustomizationRules.ROUTE_LIBRARIES
+    const val SETTINGS = NavCustomizationRules.ROUTE_SETTINGS
+    const val SHORTS = NavCustomizationRules.ROUTE_SHORTS
+    const val HORIZONTAL = NavCustomizationRules.ROUTE_HORIZONTAL
     const val CUSTOMIZE_HOME = "customize-home"
-    const val CUSTOMIZE_NAVIGATION = "customize-navigation"
     const val SEARCH = "search"
-    const val SHORTS = "shorts"
-    const val HORIZONTAL = "horizontal"
     const val OFFLINE = "offline"
     const val DETAILS_PATTERN = "details/{itemId}"
-    const val LIBRARY_PATTERN = "library/{viewId}?title={title}&collectionType={collectionType}"
+    const val LIBRARY_PATTERN = NavCustomizationRules.ROUTE_LIBRARY_PATTERN
 
     fun details(itemId: String): String = "details/${android.net.Uri.encode(itemId)}"
 
-    fun library(view: EmbyItem): String = NavCustomizationRules.libraryRoute(
-        viewId = view.id,
-        title = view.name,
-        collectionType = view.collectionType
-    )
+    fun library(view: EmbyItem): String =
+        NavCustomizationRules.libraryRoute(view.id, view.name, view.collectionType)
 
-    fun library(viewId: String, title: String, collectionType: String): String =
-        NavCustomizationRules.libraryRoute(viewId, title, collectionType)
+    fun libraryFolder(viewId: String, parentId: String, title: String, collectionType: String): String =
+        NavCustomizationRules.libraryRoute(viewId, title, collectionType, parentId)
 }
 
 private fun startRemote(context: Context) {
@@ -218,6 +213,23 @@ fun LauncherRoot(launcher: LauncherViewModel = viewModel()) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // Keep the navigation scaffold (NavController, back stack, destination
+    // ViewModels and scroll state) mounted while a validated session is
+    // revalidating/reconnecting or briefly offline. Those states render as
+    // full-screen overlays above the preserved scaffold, so a network switch
+    // or server-IP rediscovery returns the user to the exact page they were on
+    // instead of recreating the app at Home.
+    val activeNow = sessionState as? SessionState.Active
+    var preservedSession by remember { mutableStateOf<SessionState.Active?>(null) }
+    LaunchedEffect(sessionState) {
+        when (val state = sessionState) {
+            is SessionState.Active -> preservedSession = state
+            is SessionState.NoSession, is SessionState.Expired -> preservedSession = null
+            else -> Unit
+        }
+    }
+    val scaffoldSession = activeNow ?: preservedSession
+
     Surface(modifier = Modifier.fillMaxSize(), color = EmbyDesign.colors.background) {
         Box(
             modifier = Modifier
@@ -232,46 +244,61 @@ fun LauncherRoot(launcher: LauncherViewModel = viewModel()) {
                     )
                 )
         ) {
-            when (val state = sessionState) {
-                SessionState.Loading -> Box(
-                    Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                ) {
-                    LauncherLoading("Restoring your Emby session…")
-                }
-                is SessionState.Restoring -> ConnectionProgressScreen(
-                    title = "Restoring your saved session",
-                    serverName = state.serverName.ifBlank { EmbyProfile.hostOf(state.session.serverUrl) },
-                    address = state.session.serverUrl,
-                    newAddress = "",
-                    message = state.message,
-                    onSignOut = { launcher.signOut() },
-                    openRemote = openRemote
-                )
-                is SessionState.Reconnecting -> ConnectionProgressScreen(
-                    title = if (state.newUrl.isNotBlank()) "Server address changed" else "Reconnecting to your Emby server",
-                    serverName = state.serverName.ifBlank { EmbyProfile.hostOf(state.session.serverUrl) },
-                    address = state.previousUrl.ifBlank { state.session.serverUrl },
-                    newAddress = state.newUrl,
-                    message = state.message,
-                    onSignOut = { launcher.signOut() },
-                    openRemote = openRemote
-                )
-                is SessionState.NoSession, is SessionState.Expired -> AuthScreen(
-                    viewModel = launcher,
-                    onOpenRemote = openRemote
-                )
-                is SessionState.Active -> key(state.session.profileKey, state.session.userId) {
+            if (scaffoldSession != null) {
+                key(scaffoldSession.session.profileKey, scaffoldSession.session.userId) {
                     LauncherScaffold(
-                        session = state,
+                        session = scaffoldSession,
                         launcher = launcher,
                         openRemote = openRemote,
                         onDismissNotice = { launcher.dismissConnectionNotice() }
                     )
                 }
-                is SessionState.Offline -> OfflineScreen(state, launcher, openRemote)
-                is SessionState.Error -> ErrorScreen(state, launcher, openRemote)
+            }
+            val state = sessionState
+            if (state !is SessionState.Active) {
+                // The overlay blocks pointer input so the preserved scaffold
+                // underneath cannot be tapped while connection screens show.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) { detectTapGestures { } }
+                ) {
+                    when (state) {
+                        SessionState.Loading -> Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(EmbyDesign.colors.background)
+                                .statusBarsPadding()
+                        ) {
+                            LauncherLoading("Restoring your Emby session…")
+                        }
+                        is SessionState.Restoring -> ConnectionProgressScreen(
+                            title = "Restoring your saved session",
+                            serverName = state.serverName.ifBlank { EmbyProfile.hostOf(state.session.serverUrl) },
+                            address = state.session.serverUrl,
+                            newAddress = "",
+                            message = state.message,
+                            onSignOut = { launcher.signOut() },
+                            openRemote = openRemote
+                        )
+                        is SessionState.Reconnecting -> ConnectionProgressScreen(
+                            title = if (state.newUrl.isNotBlank()) "Server address changed" else "Reconnecting to your Emby server",
+                            serverName = state.serverName.ifBlank { EmbyProfile.hostOf(state.session.serverUrl) },
+                            address = state.previousUrl.ifBlank { state.session.serverUrl },
+                            newAddress = state.newUrl,
+                            message = state.message,
+                            onSignOut = { launcher.signOut() },
+                            openRemote = openRemote
+                        )
+                        is SessionState.NoSession, is SessionState.Expired -> AuthScreen(
+                            viewModel = launcher,
+                            onOpenRemote = openRemote
+                        )
+                        is SessionState.Offline -> OfflineScreen(state, launcher, openRemote)
+                        is SessionState.Error -> ErrorScreen(state, launcher, openRemote)
+                        is SessionState.Active -> Unit
+                    }
+                }
             }
         }
     }
@@ -554,28 +581,32 @@ private fun ErrorScreen(
     )
 }
 
-private fun navEntryIcon(entry: NavDestinationPreference): ImageVector = when (entry.kind) {
-    NavDestinationKind.HOME -> Icons.Rounded.Home
-    NavDestinationKind.LIBRARIES -> Icons.Rounded.VideoLibrary
-    NavDestinationKind.SETTINGS -> Icons.Rounded.Settings
-    NavDestinationKind.LIBRARY -> when (entry.collectionType.lowercase()) {
+private fun isTopLevelRoute(route: String?): Boolean =
+    route == Routes.HOME ||
+        route == Routes.LIBRARIES ||
+        route == Routes.SETTINGS ||
+        route == Routes.SHORTS ||
+        route == Routes.HORIZONTAL ||
+        route == Routes.LIBRARY_PATTERN
+
+private fun navSlotIcon(
+    slot: NavBarSlot,
+    shortsIcon: ImageVector,
+    horizontalIcon: ImageVector
+): ImageVector = when {
+    slot.isBack -> Icons.Rounded.ArrowBack
+    slot.kind == NavDestinationKind.SHORTS -> shortsIcon
+    slot.kind == NavDestinationKind.HORIZONTAL -> horizontalIcon
+    slot.kind == NavDestinationKind.HOME -> Icons.Rounded.Home
+    slot.kind == NavDestinationKind.LIBRARIES -> Icons.Rounded.VideoLibrary
+    slot.kind == NavDestinationKind.SETTINGS -> Icons.Rounded.Settings
+    slot.kind == NavDestinationKind.LIBRARY -> when (slot.collectionType.lowercase()) {
         "movies" -> Icons.Rounded.Movie
         "tvshows" -> Icons.Rounded.Tv
         "music" -> Icons.Rounded.MusicNote
         else -> Icons.Rounded.VideoLibrary
     }
-}
-
-private fun entryIsSelected(
-    entry: NavDestinationPreference,
-    currentRoute: String?,
-    backStackEntry: NavBackStackEntry?
-): Boolean {
-    if (entry.kind == NavDestinationKind.LIBRARY) {
-        if (currentRoute != Routes.LIBRARY_PATTERN) return false
-        return backStackEntry?.arguments?.getString("viewId") == entry.libraryViewId
-    }
-    return currentRoute == entry.route
+    else -> Icons.Rounded.Home
 }
 
 @Composable
@@ -588,7 +619,8 @@ private fun LauncherScaffold(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val shortIndexState by launcher.shortsRepositoryState.collectAsStateWithLifecycle()
+    val previousEntry = navController.previousBackStackEntry
+    val previousRoute = previousEntry?.destination?.route
     val navViewModel: NavigationViewModel = appViewModel { NavigationViewModel(it.repository, it.preferences) }
     val navState by navViewModel.state.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -597,40 +629,57 @@ private fun LauncherScaffold(
     var showProfileDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(session.session.profileKey, session.session.userId) {
-        navViewModel.loadLibraries(force = true)
+        navViewModel.loadLibraries()
     }
 
     val isShorts = currentRoute == Routes.SHORTS || currentRoute == Routes.HORIZONTAL
-    val navItems = remember(navState.visible, currentRoute, backStackEntry) {
-        navState.visible.map { entry ->
+    val currentLibraryViewId = if (currentRoute == Routes.LIBRARY_PATTERN) {
+        backStackEntry?.arguments?.getString("viewId")
+    } else null
+    val previousLibraryViewId = if (previousRoute == Routes.LIBRARY_PATTERN) {
+        previousEntry?.arguments?.getString("viewId")
+    } else null
+    val canGoBack = previousEntry != null
+    val activeDestinationId = remember(
+        navState.visible,
+        currentRoute,
+        currentLibraryViewId,
+        previousRoute,
+        previousLibraryViewId
+    ) {
+        NavCustomizationRules.activeDestinationId(
+            visible = navState.visible,
+            currentRoute = currentRoute,
+            currentLibraryViewId = currentLibraryViewId,
+            previousRoute = previousRoute,
+            previousLibraryViewId = previousLibraryViewId
+        )
+    }
+    val barSlots = remember(navState.entries, activeDestinationId, canGoBack) {
+        NavCustomizationRules.barSlots(
+            entries = navState.entries,
+            activeDestinationId = activeDestinationId,
+            canGoBack = canGoBack
+        )
+    }
+    val shortsIcon = ImageVector.vectorResource(R.drawable.ic_shorts_vertical)
+    val horizontalIcon = ImageVector.vectorResource(R.drawable.ic_horizontal_video)
+    val navItems = remember(barSlots, shortsIcon, horizontalIcon) {
+        barSlots.map { slot ->
             EmbyNavItem(
-                id = entry.id,
-                label = entry.label,
-                icon = navEntryIcon(entry),
-                route = entry.route,
-                selected = entryIsSelected(entry, currentRoute, backStackEntry)
+                id = slot.id,
+                label = slot.label,
+                icon = navSlotIcon(slot, shortsIcon, horizontalIcon),
+                route = slot.route,
+                selected = slot.selected,
+                isBack = slot.isBack
             )
         }
     }
-    val isTopLevel = remember(currentRoute, backStackEntry, navState.visible) {
-        when (currentRoute) {
-            Routes.HOME, Routes.LIBRARIES, Routes.SETTINGS -> true
-            Routes.LIBRARY_PATTERN -> {
-                val viewId = backStackEntry?.arguments?.getString("viewId")
-                navState.visible.any { it.kind == NavDestinationKind.LIBRARY && it.libraryViewId == viewId }
-            }
-            else -> false
-        }
-    }
-    val showNavBar = !isShorts && isTopLevel && navItems.isNotEmpty()
-    // Floating Shorts HUD is present on every route except Settings.
-    val showFloatingShortsHud = currentRoute != Routes.SETTINGS
+    // One bottom reserve for every route: the bar is always mounted, so the
+    // content inset never jumps when navigating between pages.
     val systemBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val contentBottomInset = if (isShorts) {
-        0.dp
-    } else {
-        systemBottomInset + if (showNavBar) 86.dp else 16.dp
-    }
+    val contentBottomInset = systemBottomInset + EmbyInsets.bottomContentReserve
 
     val navigateTop: (String) -> Unit = { route ->
         navController.navigate(route) {
@@ -648,17 +697,16 @@ private fun LauncherScaffold(
         startLocalPlayback(context, uri, itemId, title, ticks)
     }
     val openCustomizeHome: () -> Unit = { navController.navigate(Routes.CUSTOMIZE_HOME) { launchSingleTop = true } }
-    val openCustomizeNavigation: () -> Unit = {
-        navController.navigate(Routes.CUSTOMIZE_NAVIGATION) { launchSingleTop = true }
+    val openShorts: () -> Unit = { navigateTop(Routes.SHORTS) }
+    val openLibraryFolder: (String, String, String, String) -> Unit = { viewId, parentId, title, collectionType ->
+        navController.navigate(Routes.libraryFolder(viewId, parentId, title, collectionType))
     }
-    val openShorts: () -> Unit = { navController.navigate(Routes.SHORTS) { launchSingleTop = true } }
-    val openHorizontal: () -> Unit = { navController.navigate(Routes.HORIZONTAL) { launchSingleTop = true } }
     val play: (String, List<String>, String) -> Unit = { itemId, queue, title ->
         startPlayback(context, itemId, queue, title)
     }
     val onBack: () -> Unit = {
         if (!navController.popBackStack()) {
-            navController.navigate(Routes.HOME) { launchSingleTop = true }
+            if (currentRoute != Routes.HOME) navigateTop(Routes.HOME)
         }
     }
     val closeDrawer: () -> Unit = { scope.launch { drawerState.close() } }
@@ -693,9 +741,7 @@ private fun LauncherScaffold(
                 if (!isShorts) {
                     EmbyTopBar(
                         title = topBarTitle(currentRoute, backStackEntry),
-                        showBack = currentRoute != Routes.HOME &&
-                            currentRoute != Routes.LIBRARIES &&
-                            currentRoute != Routes.SETTINGS,
+                        showBack = !isTopLevelRoute(currentRoute),
                         onBack = onBack,
                         onMenu = openDrawer,
                         userInitial = session.user.name.ifBlank { session.session.userName },
@@ -748,30 +794,6 @@ private fun LauncherScaffold(
                                     onOpenCustomizeHome = openCustomizeHome
                                 )
                             }
-                            composable(Routes.MOVIES) {
-                                CategoryScreen(
-                                    collectionType = "movies",
-                                    session = session,
-                                    onOpenDetails = openDetails,
-                                    onOpenLibraries = openLibraries
-                                )
-                            }
-                            composable(Routes.TV) {
-                                CategoryScreen(
-                                    collectionType = "tvshows",
-                                    session = session,
-                                    onOpenDetails = openDetails,
-                                    onOpenLibraries = openLibraries
-                                )
-                            }
-                            composable(Routes.MUSIC) {
-                                CategoryScreen(
-                                    collectionType = "music",
-                                    session = session,
-                                    onOpenDetails = openDetails,
-                                    onOpenLibraries = openLibraries
-                                )
-                            }
                             composable(Routes.LIBRARIES) {
                                 LibrariesScreen(
                                     session = session,
@@ -784,10 +806,10 @@ private fun LauncherScaffold(
                                 SettingsScreen(
                                     session = session,
                                     launcher = launcher,
+                                    navigationViewModel = navViewModel,
                                     onOpenRemote = openRemote,
                                     onOpenShorts = openShorts,
                                     onOpenCustomizeHome = openCustomizeHome,
-                                    onOpenCustomizeNavigation = openCustomizeNavigation,
                                     onOpenOffline = openOffline
                                 )
                             }
@@ -803,11 +825,6 @@ private fun LauncherScaffold(
                                 val customizeViewModel: HomeLayoutViewModel =
                                     appViewModel { HomeLayoutViewModel(it.repository, it.preferences) }
                                 CustomizeHomeScreen(viewModel = customizeViewModel)
-                            }
-                            composable(Routes.CUSTOMIZE_NAVIGATION) {
-                                val navigationViewModel: NavigationViewModel =
-                                    appViewModel { NavigationViewModel(it.repository, it.preferences) }
-                                com.mediaremote.app.ui.CustomizeNavigationScreen(viewModel = navigationViewModel)
                             }
                             composable(Routes.SEARCH) {
                                 SearchScreen(
@@ -860,6 +877,10 @@ private fun LauncherScaffold(
                                     navArgument("collectionType") {
                                         type = NavType.StringType
                                         defaultValue = ""
+                                    },
+                                    navArgument("parentId") {
+                                        type = NavType.StringType
+                                        defaultValue = ""
                                     }
                                 )
                             ) { entry ->
@@ -869,7 +890,10 @@ private fun LauncherScaffold(
                                     viewTitle = args?.getString("title").orEmpty().ifBlank { "Library" },
                                     collectionType = args?.getString("collectionType").orEmpty(),
                                     session = session,
-                                    onOpenDetails = openDetails
+                                    onOpenDetails = openDetails,
+                                    parentId = args?.getString("parentId").orEmpty(),
+                                    onOpenFolder = openLibraryFolder,
+                                    onNavigateBack = onBack
                                 )
                             }
                         }
@@ -877,52 +901,17 @@ private fun LauncherScaffold(
                 }
             }
 
-            if (showNavBar) {
+            if (navItems.isNotEmpty()) {
                 EmbyFloatingNavBar(
                     items = navItems,
-                    onSelect = { item -> navigateTop(item.route) },
+                    onSelect = { item ->
+                        if (item.isBack) onBack() else navigateTop(item.route)
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = 10.dp)
+                        .padding(bottom = EmbyDesign.sizes.bottomNavBottomGap)
                 )
-            }
-            if (showFloatingShortsHud) {
-                Column(
-                    modifier = (if (isShorts) {
-                        Modifier
-                            .align(Alignment.CenterStart)
-                            .windowInsetsPadding(WindowInsets.displayCutout)
-                            .padding(start = 10.dp)
-                    } else {
-                        Modifier
-                            .align(Alignment.BottomEnd)
-                            .navigationBarsPadding()
-                            .padding(
-                                end = 16.dp,
-                                bottom = if (showNavBar) 82.dp else 18.dp
-                            )
-                    }),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalAlignment = Alignment.End
-                ) {
-                    FloatingShortsButton(
-                        iconRes = R.drawable.ic_horizontal_video,
-                        label = "Landscape",
-                        contentDescription = "Open Landscape Shorts",
-                        active = currentRoute == Routes.HORIZONTAL,
-                        indicatorActive = shortIndexState.landscapeCount > 0,
-                        onClick = openHorizontal
-                    )
-                    FloatingShortsButton(
-                        iconRes = R.drawable.ic_shorts_vertical,
-                        label = "Vertical",
-                        contentDescription = "Open Vertical Shorts",
-                        active = currentRoute == Routes.SHORTS,
-                        indicatorActive = shortIndexState.detectedCount > 0,
-                        onClick = openShorts
-                    )
-                }
             }
         }
     }
@@ -948,13 +937,9 @@ private fun LauncherScaffold(
 
 private fun topBarTitle(route: String?, entry: NavBackStackEntry?): String = when (route) {
     Routes.HOME -> "EMBY External Launcher"
-    Routes.MOVIES -> "Movies"
-    Routes.TV -> "TV Shows"
-    Routes.MUSIC -> "Music"
     Routes.LIBRARIES -> "Libraries"
     Routes.SETTINGS -> "Settings"
     Routes.CUSTOMIZE_HOME -> "Customize Home"
-    Routes.CUSTOMIZE_NAVIGATION -> "Customize Navigation"
     Routes.SEARCH -> "Search"
     Routes.SHORTS -> "Shorts"
     Routes.HORIZONTAL -> "Horizontal Videos"

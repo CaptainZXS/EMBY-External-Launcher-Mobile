@@ -1,9 +1,15 @@
 package com.mediaremote.app.ui
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,9 +28,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -32,11 +41,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -48,11 +57,19 @@ import com.mediaremote.app.EmbyHomeSection
 import com.mediaremote.app.EmbyItem
 import com.mediaremote.app.HomeViewModel
 import com.mediaremote.app.SessionState
+import com.mediaremote.app.ui.design.EmbyGlassPillButton
 import com.mediaremote.app.ui.design.EmbyIconButton
 import com.mediaremote.app.ui.design.EmbyPrimaryButton
 import com.mediaremote.app.ui.design.EmbySectionHeader
+import com.mediaremote.app.ui.design.EmbySecondaryButton
+import com.mediaremote.app.ui.design.EmbyTextAction
+import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
+import com.mediaremote.app.ui.design.MediaPill
 import com.mediaremote.app.ui.theme.EmbyDesign
+import com.mediaremote.app.ui.theme.GlassLevel
+
+private enum class HomePhase { LOADING, ERROR, CONTENT }
 
 @Composable
 fun HomeScreen(
@@ -72,103 +89,45 @@ fun HomeScreen(
     val token = session.session.accessToken
     val bottomInset = LocalEmbyContentBottomInset.current
 
+    val phase = when {
+        state.loading && state.sections.isEmpty() && !state.hasLoadedSections -> HomePhase.LOADING
+        state.error.isNotBlank() && state.sections.isEmpty() && !state.hasLoadedSections -> HomePhase.ERROR
+        else -> HomePhase.CONTENT
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
-        when {
-            state.loading && state.sections.isEmpty() && !state.hasLoadedSections -> {
-                HomeLoadingSkeleton(state.artwork)
-            }
-            state.error.isNotBlank() && state.sections.isEmpty() && !state.hasLoadedSections -> {
-                LauncherErrorState(
+        Crossfade(
+            targetState = phase,
+            modifier = Modifier.fillMaxSize(),
+            animationSpec = tween(
+                durationMillis = EmbyDesign.motion.slowMs,
+                easing = EmbyDesign.motion.standardEasing
+            ),
+            label = "homePhase"
+        ) { current ->
+            when (current) {
+                HomePhase.LOADING -> HomeLoadingSkeleton(artwork = state.artwork, bottomInset = bottomInset, wide = wide)
+                HomePhase.ERROR -> LauncherErrorState(
                     message = state.error,
                     onRetry = { viewModel.retry() },
                     title = "Dashboard unavailable"
                 )
-            }
-            else -> {
-                val listState = rememberLazyListState(
-                    initialFirstVisibleItemIndex = viewModel.savedScrollIndex,
-                    initialFirstVisibleItemScrollOffset = viewModel.savedScrollOffset
+                HomePhase.CONTENT -> HomeFeed(
+                    state = state,
+                    serverUrl = serverUrl,
+                    token = token,
+                    userName = session.user.name,
+                    serverName = session.serverName.ifBlank { session.session.serverName },
+                    wide = wide,
+                    bottomInset = bottomInset,
+                    viewModel = viewModel,
+                    onOpenDetails = onOpenDetails,
+                    onPlayItem = onPlayItem,
+                    onOpenLibrary = onOpenLibrary,
+                    onOpenLibraries = onOpenLibraries,
+                    onOpenCustomizeHome = onOpenCustomizeHome
                 )
-                DisposableEffect(viewModel) {
-                    onDispose {
-                        viewModel.saveScrollPosition(
-                            listState.firstVisibleItemIndex,
-                            listState.firstVisibleItemScrollOffset
-                        )
-                    }
-                }
-
-                val sections = state.sections
-                val heroItem = heroItemFor(sections)
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = bottomInset + 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    item(key = "home-top") {
-                        HomeTopRow(
-                            userName = session.user.name,
-                            refreshing = state.refreshing,
-                            onRefresh = { viewModel.refresh() }
-                        )
-                    }
-                    if (state.error.isNotBlank()) {
-                        item(key = "inline-error") {
-                            InlineErrorBanner(
-                                message = state.error,
-                                onRetry = { viewModel.retry() }
-                            )
-                        }
-                    }
-                    if (state.warning.isNotBlank()) {
-                        item(key = "inline-warning") {
-                            InlineErrorBanner(message = state.warning)
-                        }
-                    }
-                    if (sections.isEmpty()) {
-                        item(key = "home-empty") {
-                            val allHidden = state.hasLoadedSections && !state.loading
-                            HomeEmptyState(
-                                allHidden = allHidden,
-                                onOpenCustomizeHome = onOpenCustomizeHome,
-                                onRefresh = { viewModel.refresh() }
-                            )
-                        }
-                    } else {
-                        if (heroItem != null) {
-                            item(key = "hero") {
-                                HomeHeroCard(
-                                    item = heroItem,
-                                    serverUrl = serverUrl,
-                                    token = token,
-                                    artwork = state.artwork,
-                                    wide = wide,
-                                    onPlay = {
-                                        onPlayItem(heroItem.id, listOf(heroItem.id), heroItem.name)
-                                    },
-                                    onDetails = { onOpenDetails(heroItem.id) }
-                                )
-                            }
-                        }
-                        items(
-                            items = sections,
-                            key = { section -> "section-${section.id.ifBlank { section.title }}" }
-                        ) { section ->
-                            HomeSectionRow(
-                                section = section,
-                                serverUrl = serverUrl,
-                                token = token,
-                                artwork = state.artwork,
-                                onItemClick = { item ->
-                                    if (isLibraryEntry(item)) onOpenLibrary(item) else onOpenDetails(item.id)
-                                },
-                                onTrailingClick = if (isMyMediaSection(section)) onOpenLibraries else null
-                            )
-                        }
-                    }
-                }
             }
         }
     }
@@ -180,81 +139,318 @@ private fun isMyMediaSection(section: EmbyHomeSection): Boolean =
         section.id == "my-media" ||
         section.title.equals("My Media", true)
 
+private fun sectionKey(section: EmbyHomeSection): String =
+    "section-${section.id.ifBlank { section.title }}"
+
+private data class HomeHeroSelection(val sectionId: String, val item: EmbyItem)
+
+/**
+ * Pick the hero from the first displayed section that actually has a playable
+ * item. Respects the user's Customize Home ordering and never promotes a
+ * non-playable library folder into the hero slot.
+ */
+private fun heroSelectionFor(sections: List<EmbyHomeSection>): HomeHeroSelection? {
+    for (section in sections) {
+        val playable = section.items.firstOrNull { it.isPlayable } ?: continue
+        return HomeHeroSelection(section.id, playable)
+    }
+    return null
+}
+
 @Composable
-private fun HomeTopRow(
+private fun HomeFeed(
+    state: com.mediaremote.app.HomeUiState,
+    serverUrl: String,
+    token: String,
     userName: String,
+    serverName: String,
+    wide: Boolean,
+    bottomInset: Dp,
+    viewModel: HomeViewModel,
+    onOpenDetails: (String) -> Unit,
+    onPlayItem: (itemId: String, queueIds: List<String>, title: String) -> Unit,
+    onOpenLibrary: (EmbyItem) -> Unit,
+    onOpenLibraries: () -> Unit,
+    onOpenCustomizeHome: () -> Unit
+) {
+    val sections = state.sections
+    val hero = heroSelectionFor(sections)
+    val itemKeys = buildList {
+        add("home-top")
+        if (state.error.isNotBlank()) add("inline-error")
+        if (state.warning.isNotBlank()) add("inline-warning")
+        if (sections.isEmpty()) {
+            add("home-empty")
+        } else {
+            if (hero != null) add("hero")
+            sections.forEach { add(sectionKey(it)) }
+        }
+    }
+
+    val restoredIndex = remember(viewModel) {
+        val anchor = viewModel.savedScrollKey?.let { key -> itemKeys.indexOf(key) } ?: -1
+        if (anchor >= 0) {
+            anchor
+        } else {
+            viewModel.savedScrollIndex.coerceIn(0, (itemKeys.lastIndex).coerceAtLeast(0))
+        }
+    }
+    val restoredOffset = remember(viewModel) {
+        val anchor = viewModel.savedScrollKey?.let { key -> itemKeys.indexOf(key) } ?: -1
+        if (anchor >= 0) viewModel.savedScrollOffset else 0
+    }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = restoredIndex,
+        initialFirstVisibleItemScrollOffset = restoredOffset
+    )
+
+    DisposableEffect(viewModel, listState) {
+        onDispose {
+            val info = listState.layoutInfo
+            val firstIndex = listState.firstVisibleItemIndex
+            val firstKey = info.visibleItemsInfo
+                .firstOrNull { it.index == firstIndex }
+                ?.key as? String
+            viewModel.saveScrollPosition(
+                firstIndex,
+                listState.firstVisibleItemScrollOffset,
+                firstKey
+            )
+        }
+    }
+
+    // Keep the saved position valid if the feed shrinks (hidden sections,
+    // banner removal) while this screen is already composed.
+    LaunchedEffect(itemKeys.size) {
+        val total = listState.layoutInfo.totalItemsCount
+        if (total > 0 && listState.firstVisibleItemIndex >= total) {
+            listState.scrollToItem(total - 1)
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = bottomInset + EmbyDesign.spacing.lg),
+        verticalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.xxs)
+    ) {
+        item(key = "home-top") {
+            HomeHeader(
+                userName = userName,
+                serverName = serverName,
+                refreshing = state.refreshing,
+                onRefresh = { viewModel.refresh() },
+                onCustomizeHome = onOpenCustomizeHome
+            )
+        }
+        if (state.error.isNotBlank()) {
+            item(key = "inline-error") {
+                InlineErrorBanner(
+                    message = state.error,
+                    onRetry = { viewModel.retry() }
+                )
+            }
+        }
+        if (state.warning.isNotBlank()) {
+            item(key = "inline-warning") {
+                InlineErrorBanner(message = state.warning)
+            }
+        }
+        if (sections.isEmpty()) {
+            item(key = "home-empty") {
+                val allHidden = state.hasLoadedSections && !state.loading
+                HomeEmptyState(
+                    allHidden = allHidden,
+                    onOpenCustomizeHome = onOpenCustomizeHome,
+                    onRefresh = { viewModel.refresh() }
+                )
+            }
+        } else {
+            if (hero != null) {
+                item(key = "hero") {
+                    HomeHeroCard(
+                        item = hero.item,
+                        serverUrl = serverUrl,
+                        token = token,
+                        artwork = state.artwork,
+                        wide = wide,
+                        onPlay = { onPlayItem(hero.item.id, listOf(hero.item.id), hero.item.name) },
+                        onDetails = { onOpenDetails(hero.item.id) }
+                    )
+                }
+            }
+            items(
+                items = sections,
+                key = { section -> sectionKey(section) }
+            ) { section ->
+                HomeSectionRow(
+                    section = section,
+                    serverUrl = serverUrl,
+                    token = token,
+                    artwork = state.artwork,
+                    excludedId = if (hero != null && hero.sectionId == section.id) hero.item.id else null,
+                    onItemClick = { item ->
+                        if (isLibraryEntry(item)) onOpenLibrary(item) else onOpenDetails(item.id)
+                    },
+                    onTrailingClick = if (isMyMediaSection(section)) onOpenLibraries else null
+                )
+            }
+        }
+    }
+}
+
+/** The greeting is intentionally calm: user identity first, server context as a subtle hint. */
+@Composable
+private fun HomeHeader(
+    userName: String,
+    serverName: String,
     refreshing: Boolean,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onCustomizeHome: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
+            .padding(
+                start = EmbyDesign.spacing.screenHorizontal,
+                end = EmbyDesign.spacing.sm,
+                top = EmbyDesign.spacing.md,
+                bottom = EmbyDesign.spacing.xs
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = "Welcome back, ${userName.ifBlank { "there" }}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = EmbyDesign.colors.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "WELCOME BACK",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = EmbyDesign.editorial.overlineTracking
+                ),
+                color = EmbyDesign.colors.accentBright
+            )
+            Spacer(Modifier.height(EmbyDesign.spacing.xxs))
+            Text(
+                text = userName.ifBlank { "Your Emby library" },
+                style = MaterialTheme.typography.headlineSmall,
+                color = EmbyDesign.colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(EmbyDesign.spacing.xxs))
+            Text(
+                text = if (serverName.isNotBlank()) "Continue watching on $serverName" else "Continue watching and pick up where you left off",
+                style = MaterialTheme.typography.bodySmall,
+                color = EmbyDesign.colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        EmbyIconButton(
+            icon = Icons.Rounded.Tune,
+            contentDescription = "Customize Home",
+            onClick = onCustomizeHome,
+            glass = true,
+            size = 48.dp,
+            iconSize = 21.dp,
+            tint = EmbyDesign.colors.textSecondary
         )
+        Spacer(Modifier.width(EmbyDesign.spacing.xs))
         EmbyIconButton(
             icon = Icons.Rounded.Refresh,
             contentDescription = "Refresh dashboard",
             onClick = onRefresh,
             enabled = !refreshing,
-            glass = false,
-            tint = EmbyDesign.colors.textSecondary,
-            size = 40.dp,
-            iconSize = 19.dp
+            glass = true,
+            size = 48.dp,
+            iconSize = 21.dp,
+            tint = if (refreshing) EmbyDesign.colors.accentBright else EmbyDesign.colors.textSecondary
         )
     }
 }
 
 @Composable
-private fun HomeLoadingSkeleton(artwork: ArtworkSettings) {
+private fun HomeLoadingSkeleton(
+    artwork: ArtworkSettings,
+    bottomInset: Dp,
+    wide: Boolean
+) {
+    val pulse by rememberInfiniteTransition(label = "homeSkeleton").animateFloat(
+        initialValue = 0.40f,
+        targetValue = 0.78f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = EmbyDesign.motion.standardEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "homeSkeletonPulse"
+    )
+    val placeholder = EmbyDesign.colors.surfaceElevated.copy(alpha = pulse)
     val posterWidth = artwork.size.posterWidthDp.dp
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(top = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = bottomInset + EmbyDesign.spacing.lg),
+        verticalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.lg)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = EmbyDesign.spacing.screenHorizontal),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                Modifier
-                    .width(148.dp)
-                    .height(18.dp)
-                    .clip(RoundedCornerShape(EmbyDesign.radius.xs))
-                    .background(EmbyDesign.colors.surfaceElevated)
-            )
+        item(key = "skeleton-header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = EmbyDesign.spacing.screenHorizontal,
+                        end = EmbyDesign.spacing.sm,
+                        top = EmbyDesign.spacing.md
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.xs)
+                ) {
+                    Box(
+                        Modifier
+                            .width(88.dp)
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(EmbyDesign.radius.xs))
+                            .background(placeholder)
+                    )
+                    Box(
+                        Modifier
+                            .width(156.dp)
+                            .height(24.dp)
+                            .clip(RoundedCornerShape(EmbyDesign.radius.xs))
+                            .background(placeholder)
+                    )
+                    Box(
+                        Modifier
+                            .width(196.dp)
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(EmbyDesign.radius.xs))
+                            .background(placeholder)
+                    )
+                }
+            }
+        }
+        item(key = "skeleton-hero") {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(170.dp)
+                    .padding(horizontal = EmbyDesign.spacing.screenHorizontal)
+                    .height(if (wide) EmbyDesign.sizes.heroHeightTablet else EmbyDesign.sizes.heroHeightPhone)
                     .clip(RoundedCornerShape(EmbyDesign.radius.xl))
-                    .background(EmbyDesign.colors.surfaceElevated)
+                    .background(placeholder)
             )
         }
-        repeat(3) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(3, key = { "skeleton-row-$it" }) { _ ->
+            Column(verticalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.sm)) {
                 Box(
                     Modifier
-                        .padding(horizontal = 16.dp)
-                        .width(120.dp)
+                        .padding(horizontal = EmbyDesign.spacing.screenHorizontal)
+                        .width(124.dp)
                         .height(16.dp)
                         .clip(RoundedCornerShape(EmbyDesign.radius.xs))
-                        .background(EmbyDesign.colors.surfaceElevated)
+                        .background(placeholder)
                 )
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    contentPadding = PaddingValues(horizontal = EmbyDesign.spacing.screenHorizontal),
                     horizontalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.cardGap),
                     userScrollEnabled = false
                 ) {
@@ -265,15 +461,15 @@ private fun HomeLoadingSkeleton(artwork: ArtworkSettings) {
                                     .fillMaxWidth()
                                     .height(posterWidth * 1.5f)
                                     .clip(RoundedCornerShape(EmbyDesign.radius.poster))
-                                    .background(EmbyDesign.colors.surfaceElevated)
+                                    .background(placeholder)
                             )
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(EmbyDesign.spacing.sm))
                             Box(
                                 Modifier
-                                    .fillMaxWidth(0.8f)
-                                    .height(11.dp)
+                                    .fillMaxWidth(0.78f)
+                                    .height(10.dp)
                                     .clip(RoundedCornerShape(EmbyDesign.radius.xs))
-                                    .background(EmbyDesign.colors.surfaceElevated)
+                                    .background(placeholder)
                             )
                         }
                     }
@@ -292,31 +488,30 @@ private fun HomeEmptyState(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 40.dp),
+            .padding(horizontal = EmbyDesign.spacing.xxl, vertical = EmbyDesign.spacing.xxxl),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            modifier = Modifier
-                .size(72.dp)
-                .clip(RoundedCornerShape(EmbyDesign.radius.xl))
-                .background(EmbyDesign.colors.surfaceElevated),
-            contentAlignment = Alignment.Center
+        GlassSurface(
+            level = GlassLevel.PANEL,
+            shape = RoundedCornerShape(EmbyDesign.radius.xl)
         ) {
-            Icon(
-                imageVector = if (allHidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Movie,
-                contentDescription = null,
-                tint = EmbyDesign.colors.textSecondary,
-                modifier = Modifier.size(34.dp)
-            )
+            Box(Modifier.size(76.dp), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (allHidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Movie,
+                    contentDescription = null,
+                    tint = EmbyDesign.colors.accentBright,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(EmbyDesign.spacing.xl))
         Text(
             text = if (allHidden) "All home sections are hidden" else "Nothing to watch yet",
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleLarge,
             color = EmbyDesign.colors.textPrimary,
             textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(EmbyDesign.spacing.sm))
         Text(
             text = if (allHidden) {
                 "Turn sections back on in Customize Home to see your dashboard."
@@ -327,31 +522,31 @@ private fun HomeEmptyState(
             color = EmbyDesign.colors.textSecondary,
             textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(16.dp))
-        if (allHidden) {
-            EmbyPrimaryButton(
-                text = "Customize Home",
-                onClick = onOpenCustomizeHome,
-                icon = Icons.Rounded.PlayArrow
-            )
-        } else {
-            EmbyPrimaryButton(
-                text = "Refresh",
-                onClick = onRefresh,
-                icon = Icons.Rounded.Refresh
-            )
+        Spacer(Modifier.height(EmbyDesign.spacing.xl))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.sm),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (allHidden) {
+                EmbyPrimaryButton(
+                    text = "Customize Home",
+                    onClick = onOpenCustomizeHome,
+                    icon = Icons.Rounded.Tune
+                )
+            } else {
+                EmbySecondaryButton(
+                    text = "Customize Home",
+                    onClick = onOpenCustomizeHome,
+                    icon = Icons.Rounded.Tune
+                )
+                EmbyPrimaryButton(
+                    text = "Refresh",
+                    onClick = onRefresh,
+                    icon = Icons.Rounded.Refresh
+                )
+            }
         }
     }
-}
-
-private fun heroItemFor(sections: List<EmbyHomeSection>): EmbyItem? {
-    val resume = sections.firstOrNull {
-        it.id.contains("resume", true) || it.type.equals("resume", true)
-    }
-    return resume?.items?.firstOrNull { it.isPlayable }
-        ?: sections.firstOrNull { it.type.equals("resume", true) }?.items?.firstOrNull()
-        ?: sections.firstOrNull()?.items?.firstOrNull { it.isPlayable }
-        ?: sections.firstOrNull()?.items?.firstOrNull()
 }
 
 private fun sectionAspect(section: EmbyHomeSection): CardAspect? = when {
@@ -384,11 +579,15 @@ private fun HomeHeroCard(
     onDetails: () -> Unit
 ) {
     val shape = RoundedCornerShape(EmbyDesign.radius.xl)
+    val minHeight = if (wide) EmbyDesign.sizes.heroHeightTablet else EmbyDesign.sizes.heroHeightPhone
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = EmbyDesign.spacing.screenHorizontal, vertical = 6.dp)
-            .height(if (wide) EmbyDesign.sizes.heroHeightTablet else EmbyDesign.sizes.heroHeightPhone)
+            .padding(
+                horizontal = EmbyDesign.spacing.screenHorizontal,
+                vertical = EmbyDesign.spacing.xs
+            )
+            .heightIn(min = minHeight)
             .clip(shape)
             .background(EmbyDesign.colors.surface)
     ) {
@@ -398,30 +597,35 @@ private fun HomeHeroCard(
                 accessToken = token,
                 item = item,
                 kind = ArtworkKind.BACKDROP,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.matchParentSize(),
                 maxWidth = artwork.size.landscapeImageMaxWidth.coerceAtLeast(900),
                 shape = shape
             )
         } else {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .background(
-                        Brush.linearGradient(
-                            colors = listOf(EmbyDesign.colors.surfaceElevated, EmbyDesign.colors.surface)
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                EmbyDesign.colors.surfaceElevated,
+                                EmbyDesign.colors.surface
+                            )
                         )
                     )
             )
         }
+        // Scrim derived from the design engine background token so the text and
+        // buttons stay legible over any backdrop.
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .matchParentSize()
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to Color(0x22090C0F),
-                            0.42f to Color(0x99090C0F),
-                            1.0f to Color(0xF2090C0F)
+                            0.0f to EmbyDesign.colors.background.copy(alpha = 0.10f),
+                            0.42f to EmbyDesign.colors.background.copy(alpha = 0.58f),
+                            1.0f to EmbyDesign.colors.background.copy(alpha = 0.94f)
                         )
                     )
                 )
@@ -430,10 +634,13 @@ private fun HomeHeroCard(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(
+                    horizontal = EmbyDesign.spacing.lg,
+                    vertical = EmbyDesign.spacing.lg
+                )
         ) {
             val meta = buildList {
-                item.episodeLabel?.let(::add)
+                item.episodeLabel?.takeIf { it.isNotBlank() }?.let(::add)
                 if (item.seriesName.isNotBlank() && item.isEpisode) add(item.seriesName)
                 item.productionYear?.takeIf { it > 0 }?.let { add(it.toString()) }
                 if (item.runTimeTicks > 0) add(item.runtimeText)
@@ -443,10 +650,10 @@ private fun HomeHeroCard(
                 }
             }
             if (meta.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    meta.take(if (wide) 5 else 3).forEach { MetaPill(text = it) }
+                Row(horizontalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.xs)) {
+                    meta.take(if (wide) 5 else 3).forEach { MediaPill(text = it) }
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(EmbyDesign.spacing.sm))
             }
             Text(
                 text = item.name,
@@ -456,29 +663,34 @@ private fun HomeHeroCard(
                 overflow = TextOverflow.Ellipsis
             )
             if (item.overview.isNotBlank()) {
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(EmbyDesign.spacing.xs))
                 Text(
                     text = item.overview,
                     style = MaterialTheme.typography.bodySmall,
-                    color = EmbyDesign.colors.textOnMediaMuted,
+                    color = EmbyDesign.colors.textOnMedia.copy(alpha = 0.86f),
                     maxLines = if (wide) 3 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Spacer(Modifier.height(EmbyDesign.spacing.md))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.sm),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 if (item.isPlayable) {
                     EmbyPrimaryButton(
                         text = if (item.userData.hasProgress) "Resume" else "Play",
                         onClick = onPlay,
                         icon = Icons.Rounded.PlayArrow,
-                        compact = true
+                        compact = true,
+                        modifier = Modifier.heightIn(min = 44.dp)
                     )
                 }
-                com.mediaremote.app.ui.design.EmbyGlassPillButton(
+                EmbyGlassPillButton(
                     text = "Details",
                     onClick = onDetails,
-                    modifier = Modifier.height(38.dp)
+                    icon = Icons.Rounded.Info,
+                    modifier = Modifier.heightIn(min = 44.dp)
                 )
             }
         }
@@ -491,29 +703,28 @@ private fun HomeSectionRow(
     serverUrl: String,
     token: String,
     artwork: ArtworkSettings,
+    excludedId: String?,
     onItemClick: (EmbyItem) -> Unit,
     onTrailingClick: (() -> Unit)?
 ) {
-    if (section.items.isEmpty()) return
-    Column(modifier = Modifier.padding(top = 6.dp, bottom = 8.dp)) {
+    val items = if (excludedId != null) {
+        section.items.filterNot { it.id == excludedId }
+    } else {
+        section.items
+    }
+    if (items.isEmpty()) return
+    Column(
+        modifier = Modifier.padding(
+            top = EmbyDesign.spacing.xs,
+            bottom = EmbyDesign.spacing.md
+        )
+    ) {
         EmbySectionHeader(
             title = section.title.ifBlank { "Recommended" },
-            modifier = Modifier.padding(bottom = 8.dp),
-            subtitle = if (isMyMediaSection(section)) {
-                "Your Emby libraries"
-            } else null,
+            modifier = Modifier.padding(bottom = EmbyDesign.spacing.xs),
+            subtitle = if (isMyMediaSection(section)) "Your Emby libraries" else null,
             trailing = if (onTrailingClick != null) {
-                {
-                    Text(
-                        text = "See all",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = EmbyDesign.colors.accentBright,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(EmbyDesign.radius.xs))
-                            .clickable(onClick = onTrailingClick)
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
-                }
+                { EmbyTextAction(text = "See all", onClick = onTrailingClick) }
             } else null
         )
         val preferred = sectionAspect(section)
@@ -521,7 +732,7 @@ private fun HomeSectionRow(
             contentPadding = PaddingValues(horizontal = EmbyDesign.spacing.screenHorizontal),
             horizontalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.cardGap)
         ) {
-            items(section.items, key = { it.id }) { item ->
+            items(items, key = { it.id }) { item ->
                 val aspect = preferred ?: defaultAspect(item)
                 MediaCard(
                     item = item,

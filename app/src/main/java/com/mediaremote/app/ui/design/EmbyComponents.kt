@@ -1,7 +1,6 @@
 package com.mediaremote.app.ui.design
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
@@ -9,8 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -45,9 +42,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,9 +54,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -72,16 +66,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.mediaremote.app.R
 import com.mediaremote.app.ui.theme.EmbyDesign
 import com.mediaremote.app.ui.theme.GlassLevel
 
 /**
- * Bottom inset reserved by the scaffold so floating navigation and the Shorts
- * FAB never cover scrollable content. Screens read this for their list
- * `contentPadding` instead of hard-coding arbitrary bottom padding.
+ * Bottom inset reserved by the host scaffold for the floating bottom
+ * navigation bar. Unlike a static local this only invalidates readers, so
+ * route changes never recompose the whole navigation subtree.
  */
-val LocalEmbyContentBottomInset = staticCompositionLocalOf { 0.dp }
+val LocalEmbyContentBottomInset = compositionLocalOf { 0.dp }
 
 /** Horizontal screen padding token as a convenience. */
 @Composable
@@ -457,13 +450,57 @@ fun EmbyChip(
     }
 }
 
+/**
+ * Compact text action with a full 48 dp touch target: used for section
+ * "See all" affordances and inline retry actions.
+ */
+@Composable
+fun EmbyTextAction(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = Icons.Rounded.ChevronRight,
+    color: Color = EmbyDesign.colors.accentBright
+) {
+    Row(
+        modifier = modifier
+            .heightIn(min = EmbyDesign.sizes.minTouchTarget)
+            .clip(RoundedCornerShape(EmbyDesign.radius.sm))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = text
+                role = Role.Button
+            }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (icon != null) {
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = color.copy(alpha = 0.85f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
 /** Compact translucent metadata pill used over artwork/media. */
 @Composable
 fun MediaPill(
     text: String,
     modifier: Modifier = Modifier,
     tint: Color = EmbyDesign.colors.textOnMedia,
-    background: Color = Color(0x99000000)
+    background: Color = EmbyDesign.colors.overlay
 ) {
     Box(
         modifier = modifier
@@ -620,7 +657,7 @@ fun MenuAvatarButton(initial: String, onClick: () -> Unit, modifier: Modifier = 
     val spec = EmbyDesign.glass(GlassLevel.CONTROL)
     Box(
         modifier = modifier
-            .size(40.dp)
+            .size(44.dp)
             .clip(CircleShape)
             .background(Brush.verticalGradient(listOf(spec.topTint, spec.bottomTint)))
             .border(1.dp, EmbyDesign.colors.accent.copy(alpha = 0.42f), CircleShape)
@@ -674,13 +711,14 @@ data class EmbyNavItem(
     val label: String,
     val icon: ImageVector,
     val route: String,
-    val selected: Boolean
+    val selected: Boolean,
+    val isBack: Boolean = false
 )
 
 /**
- * Compact floating bottom navigation bar. Glass-matte, rounded, data-driven;
- * Emby green marks the selected destination. Home → Libraries → Settings by
- * default, with user-added library shortcuts.
+ * Compact glass-matte bottom navigation bar. Destinations are data-driven from
+ * NavCustomizationRules; the active destination slot is replaced by a Back
+ * button when the host scaffold reports that there is somewhere to return to.
  */
 @Composable
 fun EmbyFloatingNavBar(
@@ -700,7 +738,7 @@ fun EmbyFloatingNavBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 5.dp, vertical = 5.dp),
+                .padding(horizontal = 4.dp, vertical = EmbyDesign.sizes.bottomNavPadding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
@@ -717,13 +755,18 @@ private fun NavBarItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val highlighted = item.selected || item.isBack
     val contentColor by animateColorAsState(
-        targetValue = if (item.selected) EmbyDesign.colors.accentBright else EmbyDesign.colors.textSecondary,
+        targetValue = if (highlighted) EmbyDesign.colors.accentBright else EmbyDesign.colors.textSecondary,
         animationSpec = tween(EmbyDesign.motion.fastMs),
         label = "navItemColor"
     )
     val containerColor by animateColorAsState(
-        targetValue = if (item.selected) EmbyDesign.colors.accent.copy(alpha = 0.15f) else Color.Transparent,
+        targetValue = when {
+            item.isBack -> EmbyDesign.colors.accent.copy(alpha = 0.20f)
+            item.selected -> EmbyDesign.colors.accent.copy(alpha = 0.15f)
+            else -> Color.Transparent
+        },
         animationSpec = tween(EmbyDesign.motion.fastMs),
         label = "navItemContainer"
     )
@@ -732,13 +775,18 @@ private fun NavBarItem(
             .heightIn(min = EmbyDesign.sizes.bottomNavItemHeight)
             .clip(RoundedCornerShape(EmbyDesign.radius.lg))
             .background(containerColor)
-            .clickable(role = Role.Tab, onClick = onClick)
+            .clickable(role = if (item.isBack) Role.Button else Role.Tab, onClick = onClick)
             .semantics {
-                selected = item.selected
-                role = Role.Tab
-                contentDescription = item.label
+                if (item.isBack) {
+                    contentDescription = "Back"
+                    role = Role.Button
+                } else {
+                    selected = item.selected
+                    role = Role.Tab
+                    contentDescription = item.label
+                }
             }
-            .padding(horizontal = 2.dp, vertical = 5.dp),
+            .padding(horizontal = 2.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -746,7 +794,7 @@ private fun NavBarItem(
             imageVector = item.icon,
             contentDescription = null,
             tint = contentColor,
-            modifier = Modifier.size(21.dp)
+            modifier = Modifier.size(22.dp)
         )
         Spacer(Modifier.height(2.dp))
         Text(
@@ -756,95 +804,6 @@ private fun NavBarItem(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-/**
- * Compact floating HUD button for a Shorts mode. Each button is its own
- * glass-matte pill with an icon, short label and small status dot; there is no
- * shared full-width bar or background container.
- */
-@Composable
-fun FloatingShortsButton(
-    iconRes: Int,
-    label: String,
-    contentDescription: String,
-    active: Boolean,
-    indicatorActive: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val hovered by interactionSource.collectIsHoveredAsState()
-    val scale by animateFloatAsState(
-        targetValue = when {
-            pressed -> 0.95f
-            hovered -> 1.02f
-            else -> 1f
-        },
-        animationSpec = tween(EmbyDesign.motion.fastMs),
-        label = "shortsHudScale"
-    )
-    val activeBorder by animateColorAsState(
-        targetValue = when {
-            active -> EmbyDesign.colors.accent.copy(alpha = 0.80f)
-            hovered -> EmbyDesign.colors.accent.copy(alpha = 0.45f)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(EmbyDesign.motion.fastMs),
-        label = "shortsHudBorder"
-    )
-    GlassSurface(
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .semantics {
-                selected = active
-            },
-        level = GlassLevel.FAB,
-        shape = RoundedCornerShape(EmbyDesign.radius.pill),
-        onClick = onClick,
-        onClickLabel = contentDescription,
-        borderColor = if (active || hovered) activeBorder else null,
-        interactionSource = interactionSource
-    ) {
-        Row(
-            modifier = Modifier
-                .height(40.dp)
-                .padding(horizontal = 11.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = null,
-                tint = if (active) EmbyDesign.colors.accentBright else EmbyDesign.colors.accent,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (active) EmbyDesign.colors.accentBright else EmbyDesign.colors.textPrimary,
-                maxLines = 1,
-                softWrap = false
-            )
-            Spacer(Modifier.width(7.dp))
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            active -> EmbyDesign.colors.accentBright
-                            indicatorActive -> EmbyDesign.colors.accent
-                            else -> EmbyDesign.colors.textMuted.copy(alpha = 0.55f)
-                        }
-                    )
-            )
-        }
     }
 }
 

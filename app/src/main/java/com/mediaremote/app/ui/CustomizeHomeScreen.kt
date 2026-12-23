@@ -140,7 +140,7 @@ fun CustomizeHomeScreen(viewModel: HomeLayoutViewModel) {
                         }
                     }
                     Text(
-                        text = "The hero banner and \"Connect as Remote\" button stay available on Home. Your artwork size and visibility settings are managed in Settings.",
+                        text = "The hero banner stays available on Home and uses the first playable item from your section order. Artwork size and visibility are managed in Settings.",
                         style = MaterialTheme.typography.bodySmall,
                         color = EmbyDesign.colors.textMuted,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)

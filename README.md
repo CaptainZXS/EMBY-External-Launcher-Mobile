@@ -38,30 +38,43 @@ playback and an independent WebView remote control.
   palettes or duplicated tokens. Shared components live in `ui/design/EmbyComponents.kt`
   (`GlassSurface`, `MatteCard`, `EmbyPrimaryButton`, `EmbySecondaryButton`, `EmbyGhostButton`,
   `EmbyIconButton`, `EmbyGlassPillButton`, `EmbyChip`, `MediaPill`, `EmbySectionHeader`,
-  `EmbyTopBar`, `EmbyFloatingNavBar`, `ShortsFab`, `EmbySidebarContent`, `EmbyProfileDialog`).
-- **Glass-matte surfaces:** navigation bar, floating Shorts button, toolbars, popovers,
+  `EmbyTextAction`, `EmbyTopBar`, `EmbyFloatingNavBar`, `EmbySidebarContent`,
+  `EmbyProfileDialog`).
+- **Glass-matte surfaces:** bottom navigation bar, toolbars, popovers,
   dialogs, selected controls, sidebar cards and toasts use layered translucent dark
   gradients + soft top highlight + hairline border + shadow. Compose 1.6 exposes no
   backdrop-blur modifier, so the token-reserved blur radius falls back gracefully to these
   translucent dark glass surfaces; native player drawables mirror the same glass levels.
-- **Floating navigation redesign:** compact glass-matte bottom bar with **Home → Libraries →
-  Settings** by default, Emby-green selected state, minimal motion, system navigation-bar
-  insets and content bottom reserve so floating controls never cover content. **Shorts is
-  removed from the permanent bottom bar** and is opened from a compact floating **Shorts**
-  button above the bar at the bottom-right (controlled by Settings → Shorts → Show Shorts
-  button). A minimal sidebar contains a **user/profile entry** with the authenticated Emby
-  user + server info and the independent **Remote** entry; the global top-bar search icon was
-  removed (search now lives inside each library).
-- **Data-driven customization (Settings → Navigation → Customize Navigation):** reorder
-  destinations by long-press drag (accessibility move actions included), toggle visibility
-  (Home always stays; up to 5 shown), add shortcuts to real Emby libraries from
-  `GET /Users/{id}/Views`, remove library shortcuts, and restore defaults. Ordering,
-  visibility and shortcuts persist in `SharedPreferences` (`nav_layout_v1`) across restarts,
-  reconnects and profile switches.
+- **Dynamic bottom navigation redesign:** compact glass-matte bottom bar with **Home →
+  Libraries → Shorts → Horizontal → Settings** by default, Emby-green selected state,
+  minimal motion and bar-aware content reserves from `EmbyInsets.bottomContentReserve`
+  (68 dp + system navigation-bar inset). The bar is mounted on every route so the content
+  inset never jumps. When back navigation is available, the active destination slot (or
+  the originating destination for nested pages) is replaced in place by a **Back** button;
+  Home stays selected at the root. **The floating Shorts pills were removed** — Shorts
+  (vertical) and Horizontal Videos (landscape) are first-class bottom-bar destinations
+  backed by the existing `ShortsViewModel`/Shorts index pipelines. A minimal sidebar
+  (opened from the top-bar profile avatar) contains the authenticated Emby user + server
+  info and the independent **Remote** entry; the top-bar back arrow only appears on nested
+  pages, so library shortcuts keep the profile/drawer entry.
+- **Nested library navigation on the real back stack:** opening a folder from a library
+  navigates to `library/{viewId}?title=…&collectionType=…&parentId=…`; the library toolbar
+  back button and the bottom-bar Back slot pop the Navigation Compose back stack, restoring
+  the previous folder/page state and scroll position. Legacy in-ViewModel folder stack remains
+  only as a fallback for the old Movies/TV/Music category composable.
+- **Data-driven customization (Settings → Navigation Bar):** an inline section in Settings
+  and a shared `NavigationBarSettingsContent` composable support enable/disable for every
+  destination (including showing/hiding Shorts and Horizontal Videos), long-press drag
+  reorder (with accessibility move actions), add shortcuts to real Emby libraries from
+  `GET /Users/{id}/Views`, remove library shortcuts, and Restore default navigation.
+  Ordering, visibility and shortcuts persist immediately in `SharedPreferences`
+  (`nav_layout_v1`) across restarts, reconnects and profile switches; legacy three-entry
+  layouts are migrated automatically by appending the new core destinations and canonical
+  routes are regenerated for every saved entry.
 - **My Media fix + real library navigation:** Home always includes a **My Media** row built
   from the user's real `/Users/{id}/Views` (server section when available, otherwise injected
   into the fallback feed). Tapping a library card or **See all** opens the actual Emby
-  library route (`library/{viewId}?title=…&collectionType=…`); Movies/TV/Music/box-sets and
+  library route (`library/{viewId}?title=…&collectionType=…&parentId=…`); Movies/TV/Music/box-sets and
   nested folders load real Emby items, details and playback — no hardcoded IDs or mock data.
 - **Contextual library toolbar:** library screens have compact search-in-library, sort by
   Emby metadata (with direction), artwork size Small/Medium/Large/Extra Large, grid/list
@@ -77,14 +90,17 @@ playback and an independent WebView remote control.
   error/offline states, dialogs/profile sheet, native PlayerActivity drawables/colors and
   the WebView Remote CSS/theme color. Content stays first: compact bars, minimal padding,
   responsive artwork and fading/unobtrusive player controls.
-- **Tests:** `DesignEngineTest` (7), `NavCustomizationTest` (14) and a
-  `librarySearchFiltersAndFilterOptionsUseEmbyMetadata` repository test were added alongside
-  the existing suites — **138 unit tests passed, 0 failed**; lint **0 errors**. Latest APKs
-  (v2 + v3 signature verified, zipaligned): debug
-  `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` (22,315,518 bytes, SHA-256
-  `9ab02d8f07e3d82f7b5a4a73182ae48467c092ce8fd7b4aabc5ac35a5affeecd`) and signed release
-  `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` (14,398,796 bytes,
-  SHA-256 `4fd47aa901b92505e1f8d3d8d7a5cb184047d6424bfc1ee795e48823b7dd3b94`), both
+- **Tests:** 170 unit tests passed, 0 failed (`DesignEngineTest` 7, `NavCustomizationTest` 22,
+  `EmbyRepositoryTest` 21, `SessionReliabilityTest` 26, `ShortsPipelineTest` 31,
+  `ShortsSettingsTest` 10, `ShortsGestureRulesTest` 10, `HomeCustomizationTest` 14,
+  `PlaybackResolverTest` 10, `EmbyUrlUtilsTest` 6, `EmbyModelsTest` 6, `AppIconStyleTest` 3,
+  `OfflineEngineTest` 4);
+  background Android lint **0 errors**, 167 warnings, 5 hints. Latest APKs (v2 + v3
+  signature verified by the build pipeline): debug
+  `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` (24,577,455 bytes, SHA-256
+  `13eccf563b8f5c5a78a02368acf885c4a14bb4490ba4d431453082aa8812e020`) and signed release
+  `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` (15,575,078 bytes,
+  SHA-256 `f74a59384d56a16d7f7bf5036f2ad04b74ed6db036ce488d1703539a91dea911`), both
   `com.mediaremote.app` version 2.0.0 (versionCode 2), label `EMBY External Launcher`.
 
 ## Reliable session persistence, server reconnection & discovery
@@ -119,14 +135,26 @@ playback and an independent WebView remote control.
   playback, sort/library) and other saved profiles are untouched, and the logged-out session
   is not restored on the next launch.
 - **Tests:** `SessionReliabilityTest` adds 26 tests alongside the existing suites. The full
-  suite now has **138 unit tests passed, 0 failed**; lint 0 errors. Latest APKs are listed in
-  the Premium Design Engine section above (debug 22,315,518 bytes, signed release 14,398,796
-  bytes; both v2 + v3 signature verified and zipaligned).
+  suite now has **170 unit tests passed, 0 failed**; lint 0 errors. During reconnects the
+  host now keeps the `LauncherScaffold` (NavController, back stack, destination ViewModels)
+  mounted behind the connection overlay, so a network switch or server-IP rediscovery returns
+  the user to the same page instead of recreating Home. Latest APKs are listed in the
+  Premium Design Engine section above (debug 24,577,455 bytes, signed release 15,575,078
+  bytes).
   See `EMBY_Launcher_Android_Implementation.md` for limitations (no live Emby server or
   Android device/emulator was available; tests use deterministic fakes).
 
 ## Configurable Home Dashboard
 
+- **Home page modernization:** the dashboard now opens with a calm greeting header (user
+  name, server context, 48 dp Customize Home and Refresh icon buttons), followed by a
+  responsive hero (minimum height, never clipped) built from the first playable item in the
+  user's section order — the hero item is not duplicated in its row. One primary
+  Play/Resume CTA plus Details sit over a token-derived scrim; metadata uses the shared
+  `MediaPill`; section "See all" uses `EmbyTextAction` with a full 48 dp target and
+  semantics. Cards, skeletons (subtle pulse), empty/error states and `Crossfade` transitions
+  all consume `EmbyDesign` tokens and `LocalEmbyContentBottomInset`; the scroll position is
+  restored by stable item key (`section-<id>`), with a clamped index fallback.
 - The Home feed is a fast, vertically scrollable Compose dashboard with horizontal artwork
   carousels for Continue Watching, Next Up, Latest Movies, Latest TV Shows, Recently Added,
   Continue Listening, Favorites and real server-provided `HomeSections` (with automatic
@@ -142,11 +170,12 @@ playback and an independent WebView remote control.
   restarts, Emby server reconnections/switching and navigation; refreshing the Emby library
   never resets them. Home scroll position is preserved when navigating away and back, resume
   refreshes are throttled, and artwork uses Coil's memory/disk cache.
-- Unit tests: `gradle --offline --no-daemon testDebugUnitTest` (138 tests total, including 14
-  `HomeCustomizationTest`, 28 `ShortsPipelineTest`, 6 `ShortsSettingsTest`, 23
-  `SessionReliabilityTest`, 7 `DesignEngineTest` and 14 `NavCustomizationTest` cases). Lint:
-  0 errors. Latest debug/release APK sizes and SHA-256 hashes are listed in the Premium
-  Design Engine section above; app label `EMBY External Launcher`.
+- Unit tests: `gradle --offline --no-daemon testDebugUnitTest` (170 tests total, including 14
+  `HomeCustomizationTest`, 31 `ShortsPipelineTest`, 10 `ShortsSettingsTest`, 10
+  `ShortsGestureRulesTest`, 26 `SessionReliabilityTest`, 7 `DesignEngineTest`, 22
+  `NavCustomizationTest`, 21 `EmbyRepositoryTest`, 10 `PlaybackResolverTest` cases). Lint: 0
+  errors (167 warnings, 5 hints). Latest debug/release APK sizes and SHA-256 hashes are listed
+  in the Premium Design Engine section above; app label `EMBY External Launcher`.
 
 ## EMBY Shorts (automatic detection and vertical feed)
 
@@ -172,12 +201,16 @@ playback and an independent WebView remote control.
   Emby library refresh from Settings, when the duration threshold changes, and immediately
   when detection is enabled again. **Settings → Shorts → Rescan Shorts** performs a forced
   full reclassification; automatic detection can be disabled without deleting the index.
-- **Floating Shorts destination:** Shorts is no longer a permanent bottom-bar item; it is
-  opened from the compact floating **Shorts** button above the bottom navigation toward the
-  bottom-right (also reachable from Settings → Shorts → Open Shorts feed). Visibility is
-  controlled by **Show Shorts button** (`shorts_show_in_navigation`) and persists across
-  restarts, reconnects and navigation. Opening it hides the launcher chrome and enters an
-  immersive full-screen feed.
+- **Bottom navigation destinations:** Shorts (vertical feed) and Horizontal Videos
+  (landscape feed) are first-class bottom-navigation destinations (enabled by default,
+  show/hide in **Settings → Navigation Bar**), plus Settings → Shorts → Open Shorts feed.
+  Selecting a feed uses the existing `ShortsViewModel` pipeline: the portrait route uses
+  `ShortsViewModel(initialLandscape = false)` and the landscape route uses
+  `ShortsViewModel(initialLandscape = true)` with the shared Emby Shorts index, playback
+  controller and backend. While inside a feed, the active Shorts/Horizontal slot becomes the
+  bottom-bar **Back** button; leaving restores the previous page. The feed hides the top bar
+  and system bars for immersion, while the bottom bar stays available and Shorts controls
+  are padded above it so nothing overlaps.
 - **TikTok-style feed UI:** vertical swiping (`VerticalPager`) moves to the next/previous
   Short. A single Media3 `ExoPlayer`/`PlayerView` (fit/aspect-preserving, no player controller
   overlay) is shared behind transparent pages. Page changes stop the previous Short
@@ -192,25 +225,52 @@ playback and an independent WebView remote control.
   `android.permission.WAKE_LOCK`; without it ExoPlayer throws `SecurityException` as soon as
   Shorts auto-play (or the normal player starts), crashing the app. The same permission also
   covers `PlayerActivity`.
-- **Controls:** tap to reveal/fade controls (auto-hide after 3.6 s during playback):
-  play/pause, mute/unmute, open item details, return to libraries, close/exit, title, optional
-  overview, source library chip, duration/year/rating metadata, and a live progress bar
-  (250 ms updates) with elapsed/total time. Buffering shows artwork from authenticated Emby
-  images as a placeholder until the video is ready. Errors show Retry and Details. The last
-  page offers Replay from the start, Rescan, and Back to libraries; a single-Short feed loops
-  in the same playback session, while multi-Short feeds advance automatically and never
-  permanently exclude watched Shorts. Feed ordering prioritizes recently added items and
-  restores the last watched Short position across app restarts.
-- **Settings:** automatic detection toggle, Show Shorts button toggle, maximum duration
+- **Controls:** tap to reveal/fade controls (auto-hide after the configured delay, 3.6 s by
+  default, or disable auto-hide): play/pause, mute/unmute, open item details, return to
+  libraries, close/exit, title, optional overview, source library chip, duration/year/rating
+  metadata, and a live progress bar (250 ms updates) with elapsed/total time. Controls can be
+  hidden entirely in **Settings → Shorts Player**, while the top bar/Back stays available.
+  Buffering shows artwork from authenticated Emby images as a placeholder until the video is
+  ready. Errors show Retry and Details. The last page offers Replay from the start, Rescan,
+  and Back to libraries; a single-Short feed loops in the same playback session, while
+  multi-Short feeds advance automatically and never permanently exclude watched Shorts. The
+  landscape feed places its compact icon-only action column vertically on the right edge by
+  default (customizable to the left), clear of the top bar and bottom navigation. Feed
+  ordering prioritizes recently added items and restores the last watched Short position
+  across app restarts.
+- **Player gestures (vertical and landscape):** left-edge vertical drag adjusts this window's
+  brightness (up brighter), right-edge vertical drag adjusts real media volume
+  (`AudioManager.STREAM_MUSIC`, up louder), and press-and-hold anywhere on the video activates
+  the selected temporary playback speed (1.5×, 2× default, 3×) then restores the previous
+  playback speed immediately on release/cancel/interruption. Edge zones are the outer 25% on
+  each side so the centre keeps `VerticalPager`/`HorizontalPager` swipe navigation without
+  accidental brightness/volume triggers; buttons consume their own touches. Minimal glass HUDs
+  show brightness/volume percentage and an animated speed pill. The window brightness override
+  is restored when leaving the player; multi-touch, pointer cancellation, page switches,
+  host pause and lifecycle changes end temporary speed safely. **Settings → Shorts Player**
+  controls gesture enables, brightness/volume sensitivity sliders, hold delay (200/300/500/800
+  ms), temporary speed, control visibility, auto-hide toggle/delay, indicator visibility,
+  landscape control position, control size, control spacing, and Restore default player
+  settings; all settings save immediately and survive restarts.
+- **Settings:** automatic detection toggle, maximum duration
   presets, aspect-ratio threshold presets, scan status/progress, detected count, last
-  successful scan time, Rescan Shorts, and Open Shorts feed. All settings persist in
-  `SharedPreferences` (`shorts_auto_detect`, `shorts_show_in_navigation`,
-  `shorts_max_duration_seconds`, `shorts_aspect_ratio_threshold`, `shorts_last_item_id`).
-- **Tests:** 34 automated Shorts tests (`ShortsPipelineTest` 28 + `ShortsSettingsTest` 6)
-  cover classification thresholds/ratios/durations, missing dimensions, extraction and
-  fingerprints, ordering and position preservation, pagination, duplicates, multi-library
-  membership, metadata changes, forced rescans, deletion safety, partial/interrupted scans,
-  detail failures, cache reuse and preference persistence. See
+  successful scan time, Rescan Shorts, and Open Shorts feed; appearance in the bottom bar is
+  controlled by the Shorts switch in **Settings → Navigation Bar**. All settings persist in
+  `SharedPreferences` (`shorts_auto_detect`, `shorts_max_duration_seconds`,
+  `shorts_aspect_ratio_threshold`, `shorts_last_item_id`, player/gesture keys
+  `shorts_hold_to_seek_2x`, `shorts_hold_to_seek_speed`, `shorts_brightness_gesture_enabled`,
+  `shorts_volume_gesture_enabled`, `shorts_brightness_sensitivity`,
+  `shorts_volume_sensitivity`, `shorts_hold_delay_ms`, `shorts_show_playback_controls`,
+  `shorts_auto_hide_controls`, `shorts_controls_auto_hide_ms`, `shorts_gesture_indicators`,
+  `shorts_landscape_controls_position`, `shorts_control_scale`, `shorts_control_spacing`, plus
+  `nav_layout_v1` for navigation visibility/order).
+- **Tests:** 51 automated Shorts tests (`ShortsPipelineTest` 31 + `ShortsSettingsTest` 10 +
+  `ShortsGestureRulesTest` 10) cover classification thresholds/ratios/durations, missing
+  dimensions, extraction and fingerprints, ordering and position preservation, pagination,
+  duplicates, multi-library membership, metadata changes, forced rescans, deletion safety,
+  partial/interrupted scans, detail failures, cache reuse, gesture zone/vertical-intent
+  rules, brightness delta/sensitivity math, volume step thresholds, normalized hold
+  delay/auto-hide/sensitivity ranges and player preference persistence/restore defaults. See
   `EMBY_Launcher_Android_Implementation.md` for architecture, file list and verification
   limitations (no live Emby server or Android device was available in this environment).
 
@@ -466,27 +526,28 @@ Outputs:
 > The current APKs pass `apksigner verify` for v2 + v3 (minSdk 24 reports v1 as not required),
 > carry v1 JAR signature files verified by `jarsigner -verify`, and pass `zipalign -c`.
 
-Latest verified APKs (Premium Design Engine, navigation redesign, My Media/library toolbar):
+Latest verified APKs (Premium Design Engine, Home modernization, dynamic bottom navigation):
 
-- `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` — 22,315,518 bytes, SHA-256
-  `9ab02d8f07e3d82f7b5a4a73182ae48467c092ce8fd7b4aabc5ac35a5affeecd` (debug key; certificate
-  SHA-256 `de80d32c3ba8619ceef7d98ffd80dc0faa5e332d69b949448b5ac02bcc3b0664`; v2 + v3 verified,
-  v1 JAR signature present, zipaligned)
-- `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` — 14,398,796 bytes,
-  SHA-256 `4fd47aa901b92505e1f8d3d8d7a5cb184047d6424bfc1ee795e48823b7dd3b94` (signed with the
-  existing configured release keystore, certificate SHA-256
-  `65aced22a3a8a60e2539a57e29494f5a1d6730ccad69b921773893b4cd17ed69`; v2 + v3 verified, v1 JAR
-  signature present, zipaligned)
-- Tests: `gradle --offline --no-daemon testDebugUnitTest` — **138 passed, 0 failed**
-  (`DesignEngineTest` 7, `NavCustomizationTest` 14, `EmbyRepositoryTest` 21,
-  `SessionReliabilityTest` 26, `ShortsPipelineTest` 28, `ShortsSettingsTest` 6,
-  `HomeCustomizationTest` 14, `PlaybackResolverTest` 10, `EmbyUrlUtilsTest` 6,
-  `EmbyModelsTest` 6)
-- Lint: `gradle --offline --no-daemon lintDebug` — 0 errors, 128 warnings, 4 hints
-- Both APKs report application label `EMBY External Launcher`, application ID
-  `com.mediaremote.app`, version `2.0.0` (versionCode `2`), include `WAKE_LOCK`, and pass
-  `apksigner verify`, `jarsigner -verify`, and `zipalign -c`.
+- `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` — 24,577,455 bytes, SHA-256
+  `13eccf563b8f5c5a78a02368acf885c4a14bb4490ba4d431453082aa8812e020` (debug-signed, v1/v2/v3
+  signing enabled by the build)
+- `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` — 15,575,078 bytes,
+  SHA-256 `f74a59384d56a16d7f7bf5036f2ad04b74ed6db036ce488d1703539a91dea911` (signed with the
+  existing configured release keystore, v1/v2/v3 signing enabled)
+- Tests: `gradle --offline --no-daemon testDebugUnitTest` — **170 passed, 0 failed**
+  (`DesignEngineTest` 7, `NavCustomizationTest` 22, `EmbyRepositoryTest` 21,
+  `SessionReliabilityTest` 26, `ShortsPipelineTest` 31, `ShortsSettingsTest` 10,
+  `ShortsGestureRulesTest` 10, `HomeCustomizationTest` 14, `PlaybackResolverTest` 10,
+  `EmbyUrlUtilsTest` 6, `EmbyModelsTest` 6, `AppIconStyleTest` 3, `OfflineEngineTest` 4)
+- Lint: `gradle --no-daemon lintDebug` — 0 errors, 167 warnings, 5 hints
+- Release build: `gradle --offline --no-daemon assembleRelease` passed `lintVitalRelease`
+- APKs report application label `EMBY External Launcher`, application ID
+  `com.mediaremote.app`, version `2.0.0` (versionCode `2`).
 - Release DEX contains `EmbyDesign`, `EmbyComponentsKt`, `NavCustomizationRules`,
-  `CustomizeNavigationScreenKt`, `LibraryScreensKt` and `LauncherActivity`; the packaged
-  Remote assets contain the Emby palette (`--accent: #52b54b`, `--bg: #090c0f`). No live Emby
-  server or Android device/emulator was available, so runtime behavior is not claimed.
+  `NavigationBarSettingsKt`, `LibraryScreensKt` and `LauncherActivity`; the packaged
+  Remote assets contain the Emby palette (`--accent: #52b54b`, `--bg: #090c0f`).
+- **Testing limitation:** no live Emby server, Android device or emulator was attached in
+  this environment (`adb devices` returned no devices), so interactive UI navigation,
+  gestures, playback and different physical screen sizes were reasoned through code paths
+  and covered indirectly by the JVM navigation/persistence/backend tests and builds, not by
+  on-device UI automation.

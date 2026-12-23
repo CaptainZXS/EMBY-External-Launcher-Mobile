@@ -161,4 +161,140 @@ class ShortsSettingsTest {
         assertEquals(ShortsSettings.DEFAULT_HOLD_TO_SEEK_SPEED, AppPreferences(store).shortsSettings.value.holdToSeekSpeed)
     }
 
+    @Test
+    fun shortsPlayerGestureAndAppearanceDefaultsAreSensible() {
+        val settings = AppPreferences(FakePreferenceStore()).shortsSettings.value
+        assertTrue(settings.brightnessGestureEnabled)
+        assertTrue(settings.volumeGestureEnabled)
+        assertEquals(ShortsSettings.DEFAULT_GESTURE_SENSITIVITY, settings.brightnessSensitivity, 0f)
+        assertEquals(ShortsSettings.DEFAULT_GESTURE_SENSITIVITY, settings.volumeSensitivity, 0f)
+        assertEquals(ShortsSettings.DEFAULT_HOLD_TO_SEEK_DELAY_MS, settings.holdToSeekDelayMs)
+        assertEquals(300, settings.holdToSeekDelayMs)
+        assertTrue(settings.showPlaybackControls)
+        assertTrue(settings.autoHideControls)
+        assertEquals(ShortsSettings.DEFAULT_CONTROLS_AUTO_HIDE_MS, settings.controlsAutoHideMs)
+        assertEquals(3600, settings.controlsAutoHideMs)
+        assertTrue(settings.showGestureIndicators)
+        assertEquals(ShortsLandscapeControlsPosition.RIGHT, settings.landscapeControlsPosition)
+        assertEquals(ShortsControlScale.NORMAL, settings.controlScale)
+        assertEquals(ShortsControlSpacing.NORMAL, settings.controlSpacing)
+    }
+
+    @Test
+    fun allPlayerSettingsApplyImmediatelyAndPersistAcrossRestart() {
+        val store = FakePreferenceStore()
+        val prefs = AppPreferences(store)
+
+        prefs.setShortsBrightnessGestureEnabled(false)
+        prefs.setShortsVolumeGestureEnabled(false)
+        prefs.setShortsBrightnessSensitivity(1.5f)
+        prefs.setShortsVolumeSensitivity(0.75f)
+        prefs.setShortsHoldToSeekDelayMs(500)
+        prefs.setShortsHoldToSeek2x(true)
+        prefs.setShortsHoldToSeekSpeed(3f)
+        prefs.setShortsShowPlaybackControls(false)
+        prefs.setShortsAutoHideControls(false)
+        prefs.setShortsControlsAutoHideMs(6000)
+        prefs.setShortsShowGestureIndicators(false)
+        prefs.setShortsLandscapeControlsPosition(ShortsLandscapeControlsPosition.LEFT)
+        prefs.setShortsControlScale(ShortsControlScale.LARGE)
+        prefs.setShortsControlSpacing(ShortsControlSpacing.RELAXED)
+
+        val immediate = prefs.shortsSettings.value
+        assertFalse(immediate.brightnessGestureEnabled)
+        assertFalse(immediate.volumeGestureEnabled)
+        assertEquals(1.5f, immediate.brightnessSensitivity, 1e-6f)
+        assertEquals(0.75f, immediate.volumeSensitivity, 1e-6f)
+        assertEquals(500, immediate.holdToSeekDelayMs)
+        assertEquals(3f, immediate.holdToSeekSpeed, 0f)
+        assertFalse(immediate.showPlaybackControls)
+        assertFalse(immediate.autoHideControls)
+        assertEquals(6000, immediate.controlsAutoHideMs)
+        assertFalse(immediate.showGestureIndicators)
+        assertEquals(ShortsLandscapeControlsPosition.LEFT, immediate.landscapeControlsPosition)
+        assertEquals(ShortsControlScale.LARGE, immediate.controlScale)
+        assertEquals(ShortsControlSpacing.RELAXED, immediate.controlSpacing)
+
+        // New AppPreferences simulates an app restart with the same persisted store.
+        val restored = AppPreferences(store).shortsSettings.value
+        assertEquals(immediate, restored)
+        // Compatibility: existing detection settings keep their defaults.
+        assertTrue(restored.autoDetect)
+        assertEquals(180, restored.maxDurationSeconds)
+    }
+
+    @Test
+    fun invalidStoredPlayerValuesFallBackToSafeDefaultsAndClamp() {
+        val store = FakePreferenceStore()
+        store.putString("shorts_brightness_sensitivity", "NaN")
+        store.putString("shorts_volume_sensitivity", "99")
+        store.putString("shorts_hold_delay_ms", "not-a-number")
+        store.putString("shorts_controls_auto_hide_ms", "1")
+        store.putString("shorts_landscape_controls_position", "sideways")
+        store.putString("shorts_control_scale", "gigantic")
+        store.putString("shorts_control_spacing", "")
+        val settings = AppPreferences(store).shortsSettings.value
+        assertEquals(ShortsSettings.DEFAULT_GESTURE_SENSITIVITY, settings.brightnessSensitivity, 0f)
+        assertEquals(ShortsSettings.MAX_GESTURE_SENSITIVITY, settings.volumeSensitivity, 0f)
+        assertEquals(ShortsSettings.DEFAULT_HOLD_TO_SEEK_DELAY_MS, settings.holdToSeekDelayMs)
+        assertEquals(ShortsSettings.MIN_CONTROLS_AUTO_HIDE_MS, settings.controlsAutoHideMs)
+        assertEquals(ShortsLandscapeControlsPosition.RIGHT, settings.landscapeControlsPosition)
+        assertEquals(ShortsControlScale.NORMAL, settings.controlScale)
+        assertEquals(ShortsControlSpacing.NORMAL, settings.controlSpacing)
+
+        store.putString("shorts_hold_delay_ms", "99999")
+        store.putString("shorts_controls_auto_hide_ms", "99999")
+        val clamped = AppPreferences(store).shortsSettings.value
+        assertEquals(ShortsSettings.MAX_HOLD_TO_SEEK_DELAY_MS, clamped.holdToSeekDelayMs)
+        assertEquals(ShortsSettings.MAX_CONTROLS_AUTO_HIDE_MS, clamped.controlsAutoHideMs)
+    }
+
+    @Test
+    fun restorePlayerDefaultsResetsOnlyPlayerSettings() {
+        val store = FakePreferenceStore()
+        val prefs = AppPreferences(store)
+        prefs.setShortsAutoDetect(false)
+        prefs.setShortsMaxDurationSeconds(60)
+        prefs.setShortsAspectRatioThreshold(1.7)
+        prefs.setShortsBrightnessGestureEnabled(false)
+        prefs.setShortsVolumeGestureEnabled(false)
+        prefs.setShortsBrightnessSensitivity(2f)
+        prefs.setShortsVolumeSensitivity(0.5f)
+        prefs.setShortsHoldToSeekDelayMs(800)
+        prefs.setShortsHoldToSeek2x(false)
+        prefs.setShortsHoldToSeekSpeed(3f)
+        prefs.setShortsShowPlaybackControls(false)
+        prefs.setShortsAutoHideControls(false)
+        prefs.setShortsControlsAutoHideMs(6000)
+        prefs.setShortsShowGestureIndicators(false)
+        prefs.setShortsLandscapeControlsPosition(ShortsLandscapeControlsPosition.LEFT)
+        prefs.setShortsControlScale(ShortsControlScale.LARGE)
+        prefs.setShortsControlSpacing(ShortsControlSpacing.RELAXED)
+
+        prefs.restoreShortsPlayerDefaults()
+        val restored = prefs.shortsSettings.value
+        // Detection settings stay as the user chose.
+        assertFalse(restored.autoDetect)
+        assertEquals(60, restored.maxDurationSeconds)
+        assertEquals(1.7, restored.aspectRatioThreshold, 1e-9)
+        // Every player setting returns to its default...
+        assertTrue(restored.brightnessGestureEnabled)
+        assertTrue(restored.volumeGestureEnabled)
+        assertEquals(1f, restored.brightnessSensitivity, 0f)
+        assertEquals(1f, restored.volumeSensitivity, 0f)
+        assertEquals(300, restored.holdToSeekDelayMs)
+        assertTrue(restored.holdToSeek2x)
+        assertEquals(2f, restored.holdToSeekSpeed, 0f)
+        assertTrue(restored.showPlaybackControls)
+        assertTrue(restored.autoHideControls)
+        assertEquals(3600, restored.controlsAutoHideMs)
+        assertTrue(restored.showGestureIndicators)
+        assertEquals(ShortsLandscapeControlsPosition.RIGHT, restored.landscapeControlsPosition)
+        assertEquals(ShortsControlScale.NORMAL, restored.controlScale)
+        assertEquals(ShortsControlSpacing.NORMAL, restored.controlSpacing)
+        // ...and remain that way after a restart (player keys were removed).
+        val afterRestart = AppPreferences(store).shortsSettings.value
+        assertEquals(restored, afterRestart)
+    }
+
 }

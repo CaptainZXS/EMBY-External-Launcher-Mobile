@@ -42,6 +42,8 @@ data class ShortsUiState(
     val aspectRatioThreshold: Double = ShortsClassifier.DEFAULT_ASPECT_RATIO_THRESHOLD,
     val holdToSeek2x: Boolean = true,
     val holdToSeekSpeed: Float = ShortsSettings.DEFAULT_HOLD_TO_SEEK_SPEED,
+    /** Full Shorts player/gesture/appearance preferences (applied immediately). */
+    val settings: ShortsSettings = ShortsSettings(),
     val feedOrder: ShortsFeedOrder = ShortsFeedOrder.RECENTLY_ADDED,
     val player: ShortsPlayerState = ShortsPlayerState(),
     /** When true, the Shorts screen shows landscape videos instead of the
@@ -119,7 +121,8 @@ class ShortsViewModel(
                         maxDurationSeconds = settings.maxDurationSeconds,
                         aspectRatioThreshold = settings.aspectRatioThreshold,
                         holdToSeek2x = settings.holdToSeek2x,
-                        holdToSeekSpeed = settings.holdToSeekSpeed
+                        holdToSeekSpeed = settings.holdToSeekSpeed,
+                        settings = settings
                     )
                 }
             }
@@ -155,6 +158,7 @@ class ShortsViewModel(
     }
 
     fun onScreenLeft() {
+        endHoldToSeek2x()
         screenEntered = false
         pendingLoadJob?.cancel()
         prefetchJob?.cancel()
@@ -165,6 +169,7 @@ class ShortsViewModel(
     }
 
     fun onHostPaused() {
+        endHoldToSeek2x()
         controller?.pauseForHost()
     }
 
@@ -207,6 +212,7 @@ class ShortsViewModel(
         val activeId = controller?.state?.value?.activeItemId
         val pageChangedAway = itemId == null || (activeId != null && activeId != itemId)
         if (pageChangedAway) {
+            endHoldToSeek2x()
             cancelPendingLoads()
             controller?.stopForPageSwitch()
         } else if (activeId == null) {
@@ -229,6 +235,7 @@ class ShortsViewModel(
         cancelPendingLoads()
         if (!screenEntered) return
         if (itemId == null) {
+            endHoldToSeek2x()
             controller?.stopForPageSwitch()
             return
         }
@@ -252,7 +259,7 @@ class ShortsViewModel(
         controller?.beginFastForward2x(state.holdToSeekSpeed)
     }
 
-    /** End tap-and-hold fast-forward and restore normal playback speed. */
+    /** End temporary speed before a page switch or interruption. */
     fun endHoldToSeek2x() {
         controller?.endFastForward2x()
     }
@@ -288,6 +295,7 @@ class ShortsViewModel(
         val activeId = controller?.state?.value?.activeItemId
         val pageChangedAway = itemId == null || (activeId != null && activeId != itemId)
         if (pageChangedAway) {
+            endHoldToSeek2x()
             cancelPendingLoads()
             controller?.stopForPageSwitch()
         } else if (activeId == null) {

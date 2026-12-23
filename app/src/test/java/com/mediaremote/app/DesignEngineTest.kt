@@ -115,9 +115,11 @@ class DesignEngineTest {
     }
 
     @Test
-    fun bottomContentReserveKeepsFloatingControlsFromCoveringContent() {
-        assertTrue(EmbyInsets.bottomContentReserve >= 96.dp)
-        assertTrue(EmbyInsets.bottomContentReserveNoNav >= 64.dp)
-        assertTrue(EmbyInsets.bottomContentReserve > EmbyInsets.bottomContentReserveNoNav)
+    fun bottomContentReserveMatchesCompactNavigationBarHeight() {
+        val sizes = EmbyDesign.sizes
+        assertEquals(sizes.bottomNavHeight + sizes.bottomNavBottomGap, EmbyInsets.bottomContentReserve)
+        assertTrue(sizes.bottomNavItemHeight >= sizes.minTouchTarget)
+        assertTrue(sizes.bottomNavHeight >= sizes.bottomNavItemHeight)
+        assertTrue(EmbyInsets.bottomContentReserve > sizes.bottomNavHeight)
     }
 }
