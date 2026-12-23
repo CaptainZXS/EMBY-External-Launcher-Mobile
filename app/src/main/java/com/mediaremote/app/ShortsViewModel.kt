@@ -3,6 +3,9 @@ package com.mediaremote.app
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +27,25 @@ sealed interface ShortsLandscapeUiEvent {
     /** The active landscape Short ended and the feed should move to the next Short. */
     data object AdvanceToNext : ShortsLandscapeUiEvent
 }
+
+/** One playlist shown in the landscape Add to Playlist picker. */
+data class ShortsPlaylistOption(
+    val id: String,
+    val name: String,
+    val containsItem: Boolean
+)
+
+/** State of the landscape Add to Playlist picker, backed by Emby playlists. */
+data class ShortsPlaylistPickerState(
+    val open: Boolean = false,
+    val itemId: String? = null,
+    val itemName: String = "",
+    val loading: Boolean = false,
+    val busy: Boolean = false,
+    val playlists: List<ShortsPlaylistOption> = emptyList(),
+    val message: String = "",
+    val error: String = ""
+)
 
 /** Observable UI state of the Shorts feed. */
 data class ShortsUiState(
@@ -54,6 +76,14 @@ data class ShortsUiState(
     /** Item at the current landscape feed page; null with non-empty items
      * means the end page. */
     val landscapeAnchorItemId: String? = null,
+    /** Active sort tab of the independent landscape feed. */
+    val landscapeFeedOrder: ShortsLandscapeFeedOrder = ShortsLandscapeFeedOrder.DATE_ADDED_NEWEST,
+    /** Seed used for deterministic Random ordering until the user reshuffles. */
+    val landscapeRandomSeed: Int = 0,
+    /** Transient confirmation/error shown by the landscape player. */
+    val landscapeActionMessage: String = "",
+    /** Add to Playlist dialog state for the landscape player. */
+    val playlistPicker: ShortsPlaylistPickerState = ShortsPlaylistPickerState()
 )
 
 /**
@@ -94,6 +124,8 @@ class ShortsViewModel(
     private var playerStateJob: Job? = null
     private var pendingLoadJob: Job? = null
     private var prefetchJob: Job? = null
+    private var playlistLoadJob: Job? = null
+    private var actionMessageJob: Job? = null
 
     private var screenEntered = false
     private var currentPageItemId: String? = null
@@ -107,8 +139,13 @@ class ShortsViewModel(
     private var userSelectedPage = false
     private var anchorInitialized = false
     private var feedOrder: ShortsFeedOrder = ShortsFeedOrder.RECENTLY_ADDED
+    private var landscapeFeedOrder: ShortsLandscapeFeedOrder = preferences.shortsLandscapeFeedOrder
+    private var landscapeRandomSeed: Int = 0
+    private var landscapeFeedSyncing = false
+    private var landscapeSyncGuardUntilNanos = 0L
 
     init {
+        _state.update { it.copy(landscapeFeedOrder = landscapeFeedOrder) }
         viewModelScope.launch { shortsRepository.prepareForActiveSession() }
         viewModelScope.launch {
             shortsRepository.state.collect { repoState -> applyRepositoryState(repoState) }
@@ -160,6 +197,7 @@ class ShortsViewModel(
     fun onScreenLeft() {
         endHoldToSeek2x()
         screenEntered = false
+        landscapeFeedSyncing = false
         pendingLoadJob?.cancel()
         prefetchJob?.cancel()
         pendingLoadJob = null
@@ -286,6 +324,10 @@ class ShortsViewModel(
      *  (including mid-swipe). Stops the previous Short immediately so audio
      *  never overlaps and rapid swiping does not create playback sessions. */
     fun onLandscapePageChanged(index: Int, itemId: String?) {
+        // Programmatic pager repositioning during a sort change must not stop
+        // the active playback session or emit a new feed anchor. The short grace
+        // window covers any snapshotFlow emissions that lag behind scrollToPage.
+        if (landscapeFeedSyncing || System.nanoTime() < landscapeSyncGuardUntilNanos) return
         landscapeUserSelectedPage = true
         landscapeLastPageIndex = index.coerceAtLeast(0)
         landscapePageItemId = itemId
@@ -307,6 +349,7 @@ class ShortsViewModel(
      *  Loading is debounced briefly so quick successive swipes never start
      *  extra playback sessions. */
     fun onLandscapePageSettled(index: Int, itemId: String?) {
+        if (landscapeFeedSyncing) return
         landscapeUserSelectedPage = true
         landscapeLastPageIndex = index.coerceAtLeast(0)
         landscapePageItemId = itemId
@@ -336,6 +379,212 @@ class ShortsViewModel(
         feedOrder = order
         val sorted = ShortsFeedSorter.sort(_state.value.items, order)
         _state.update { it.copy(feedOrder = order, items = sorted, anchorItemId = currentPageItemId) }
+    }
+
+    // ------------------------------------------------------------------ landscape feed actions
+
+    /** True while the landscape pager is being repositioned after a sort change. */
+    val isLandscapeFeedSyncing: Boolean get() = landscapeFeedSyncing
+
+    /** Ends sort repositioning and reconciles the anchor without restarting playback. */
+    fun endLandscapeFeedSync() {
+        landscapeFeedSyncing = false
+        landscapeSyncGuardUntilNanos = System.nanoTime() + LANDSCAPE_SYNC_GUARD_NANOS
+        val anchor = landscapePageItemId ?: return
+        val index = landscapeItems.indexOfFirst { it.item.id == anchor }
+        if (index < 0) return
+        landscapeLastPageIndex = index
+        val ctrl = controller
+        if (screenEntered && ctrl != null && ctrl.state.value.activeItemId != anchor) {
+            scheduleLandscapeLoad(anchor)
+        }
+    }
+
+    /**
+     * Changes the landscape sorting tab. Date added sorts by Emby's DateCreated;
+     * selecting Random generates a fresh shuffle seed (and tapping Random again
+     * reshuffles). The current anchor stays active through the reorder.
+     */
+    fun setLandscapeOrder(order: ShortsLandscapeFeedOrder) {
+        val reshuffle = order == ShortsLandscapeFeedOrder.RANDOM
+        if (landscapeFeedOrder == order && !reshuffle) return
+        val seed = if (reshuffle) kotlin.random.Random.nextInt() else landscapeRandomSeed
+        // Suppress intermediate pager callbacks while the pager repositions to
+        // the same anchor in the newly sorted list.
+        landscapeFeedSyncing = true
+        landscapeFeedOrder = order
+        landscapeRandomSeed = seed
+        preferences.shortsLandscapeFeedOrder = order
+        landscapeItems = ShortsFeedSorter.sortLandscape(
+            landscapeItems,
+            preferences.landscapeAspectRatioThreshold,
+            order,
+            seed
+        )
+        _state.update {
+            it.copy(
+                landscapeItems = landscapeItems,
+                landscapeFeedOrder = order,
+                landscapeRandomSeed = seed,
+                landscapeAnchorItemId = landscapePageItemId
+            )
+        }
+    }
+
+    /** Toggle the active landscape item's Emby favorite status. */
+    fun toggleLandscapeFavorite(itemId: String) {
+        if (itemId.isBlank()) return
+        val entry = landscapeItems.firstOrNull { it.item.id == itemId } ?: return
+        val target = !entry.item.userData.favorite
+        viewModelScope.launch {
+            when (val result = embyRepository.setFavorite(itemId, target)) {
+                is ApiResult.Success -> {
+                    shortsRepository.updateUserFavorite(itemId, target)
+                    showLandscapeActionMessage(
+                        if (target) "Added to favorites" else "Removed from favorites"
+                    )
+                }
+                is ApiResult.Error -> showLandscapeActionMessage(
+                    result.message.ifBlank { "Could not update favorites on Emby." }
+                )
+            }
+        }
+    }
+
+    /** Open the Emby playlist picker for a landscape video. */
+    fun openPlaylistPicker(itemId: String) {
+        val entry = landscapeItems.firstOrNull { it.item.id == itemId } ?: return
+        playlistLoadJob?.cancel()
+        _state.update {
+            it.copy(
+                playlistPicker = ShortsPlaylistPickerState(
+                    open = true,
+                    itemId = itemId,
+                    itemName = entry.item.name,
+                    loading = true
+                )
+            )
+        }
+        playlistLoadJob = viewModelScope.launch {
+            when (val result = embyRepository.getPlaylists()) {
+                is ApiResult.Error -> _state.update {
+                    it.copy(playlistPicker = it.playlistPicker.copy(
+                        loading = false,
+                        error = result.message.ifBlank { "Could not load playlists from Emby." }
+                    ))
+                }
+                is ApiResult.Success -> {
+                    val playlists = result.value.take(24)
+                    val options = coroutineScope {
+                        playlists.map { playlist ->
+                            async {
+                                val ids = embyRepository.getPlaylistItemIds(playlist.id)
+                                    .getOrNull().orEmpty()
+                                ShortsPlaylistOption(
+                                    id = playlist.id,
+                                    name = playlist.name,
+                                    containsItem = itemId in ids
+                                )
+                            }
+                        }.awaitAll()
+                    }
+                    _state.update {
+                        it.copy(playlistPicker = it.playlistPicker.copy(
+                            loading = false,
+                            playlists = options
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    fun closePlaylistPicker() {
+        playlistLoadJob?.cancel()
+        playlistLoadJob = null
+        _state.update { it.copy(playlistPicker = ShortsPlaylistPickerState()) }
+    }
+
+    fun addItemToPlaylist(playlistId: String) {
+        val picker = _state.value.playlistPicker
+        val itemId = picker.itemId ?: return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(playlistPicker = it.playlistPicker.copy(busy = true, error = "", message = ""))
+            }
+            when (val result = embyRepository.addToPlaylist(playlistId, itemId)) {
+                is ApiResult.Success -> {
+                    _state.update { current ->
+                        val name = current.playlistPicker.playlists
+                            .firstOrNull { it.id == playlistId }?.name.orEmpty()
+                        current.copy(
+                            playlistPicker = current.playlistPicker.copy(
+                                busy = false,
+                                playlists = current.playlistPicker.playlists.map { option ->
+                                    if (option.id == playlistId) option.copy(containsItem = true)
+                                    else option
+                                },
+                                message = if (name.isNotBlank()) "Added to $name" else "Added to playlist"
+                            )
+                        )
+                    }
+                    showLandscapeActionMessage("Added to playlist")
+                }
+                is ApiResult.Error -> _state.update {
+                    it.copy(playlistPicker = it.playlistPicker.copy(
+                        busy = false,
+                        error = result.message.ifBlank { "Could not add to playlist on Emby." }
+                    ))
+                }
+            }
+        }
+    }
+
+    fun createPlaylistAndAdd(name: String) {
+        val itemId = _state.value.playlistPicker.itemId ?: return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(playlistPicker = it.playlistPicker.copy(busy = true, error = "", message = ""))
+            }
+            when (val result = embyRepository.createPlaylist(name, itemId)) {
+                is ApiResult.Success -> {
+                    _state.update { current ->
+                        current.copy(playlistPicker = current.playlistPicker.copy(
+                            busy = false,
+                            playlists = current.playlistPicker.playlists +
+                                ShortsPlaylistOption(result.value.id, result.value.name, true),
+                            message = "Created ${result.value.name}"
+                        ))
+                    }
+                    showLandscapeActionMessage("Created playlist")
+                }
+                is ApiResult.Error -> _state.update {
+                    it.copy(playlistPicker = it.playlistPicker.copy(
+                        busy = false,
+                        error = result.message.ifBlank { "Could not create the playlist on Emby." }
+                    ))
+                }
+            }
+        }
+    }
+
+    fun clearLandscapeActionMessage() {
+        actionMessageJob?.cancel()
+        actionMessageJob = null
+        _state.update { it.copy(landscapeActionMessage = "") }
+    }
+
+    private fun showLandscapeActionMessage(message: String) {
+        actionMessageJob?.cancel()
+        _state.update { it.copy(landscapeActionMessage = message) }
+        actionMessageJob = viewModelScope.launch {
+            delay(LANDSCAPE_MESSAGE_MS)
+            _state.update { current ->
+                if (current.landscapeActionMessage == message) {
+                    current.copy(landscapeActionMessage = "")
+                } else current
+            }
+        }
     }
 
     fun playerForView() = controller?.currentPlayer()
@@ -451,7 +700,9 @@ class ShortsViewModel(
         val sorted = ShortsFeedSorter.sort(repoState.shorts, feedOrder)
         landscapeItems = ShortsFeedSorter.sortLandscape(
             repoState.allVideos.ifEmpty { repoState.shorts },
-            preferences.landscapeAspectRatioThreshold
+            preferences.landscapeAspectRatioThreshold,
+            landscapeFeedOrder,
+            landscapeRandomSeed
         )
         if (sorted.isEmpty()) {
             if (controller?.state?.value?.activeItemId != null) {
@@ -536,6 +787,8 @@ class ShortsViewModel(
     override fun onCleared() {
         pendingLoadJob?.cancel()
         prefetchJob?.cancel()
+        playlistLoadJob?.cancel()
+        actionMessageJob?.cancel()
         playerStateJob?.cancel()
         controller?.release()
         controller = null
@@ -545,5 +798,7 @@ class ShortsViewModel(
     companion object {
         private const val LOAD_SETTLE_DEBOUNCE_MS = 140L
         private const val PREFETCH_DELAY_MS = 450L
+        private const val LANDSCAPE_MESSAGE_MS = 2200L
+        private const val LANDSCAPE_SYNC_GUARD_NANOS = 350L * 1_000_000L
     }
 }

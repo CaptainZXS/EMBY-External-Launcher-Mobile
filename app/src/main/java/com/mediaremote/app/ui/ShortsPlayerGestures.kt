@@ -215,7 +215,10 @@ fun rememberShortsGestures(
     settings: ShortsSettings,
     onTap: () -> Unit,
     onHoldStart: () -> Unit,
-    onHoldEnd: () -> Unit
+    onHoldEnd: () -> Unit,
+    /** When false, edge brightness/volume drags are disabled while pager
+     *  swipe navigation and taps remain handled by [onTap]. */
+    edgeGesturesEnabled: Boolean = true
 ): ShortsGestureState {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -242,7 +245,7 @@ fun rememberShortsGestures(
         }
     }
 
-    val modifier = remember(runtime, brightness, volume, scope, feedbackState) {
+    val modifier = remember(runtime, brightness, volume, scope, feedbackState, edgeGesturesEnabled) {
         Modifier.pointerInput(Unit) {
             fun publish(feedback: ShortsGestureFeedback) {
                 val cfg = latestSettings.value
@@ -274,8 +277,8 @@ fun rememberShortsGestures(
                 val zone = ShortsGestureRules.zoneFor(
                     x = start.x,
                     width = widthPx,
-                    brightnessEnabled = cfg.brightnessGestureEnabled,
-                    volumeEnabled = cfg.volumeGestureEnabled
+                    brightnessEnabled = edgeGesturesEnabled && cfg.brightnessGestureEnabled,
+                    volumeEnabled = edgeGesturesEnabled && cfg.volumeGestureEnabled
                 )
                 val token = Any()
                 runtime.activePress = token

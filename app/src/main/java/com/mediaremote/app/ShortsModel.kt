@@ -3,6 +3,7 @@ package com.mediaremote.app
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.Locale
+import kotlin.random.Random
 
 /**
  * Shorts detection pipeline models and pure rules.
@@ -515,9 +516,22 @@ private fun embyMediaStreamToJson(stream: EmbyMediaStream): JSONObject {
     return obj
 }
 
-/** Feed ordering modes. More modes (e.g. random/shuffle) can be added later. */
+/** Feed ordering modes for the portrait Shorts feed. */
 enum class ShortsFeedOrder(val label: String) {
     RECENTLY_ADDED("Recently added")
+}
+
+/** Sort modes available in the independent landscape video feed's sorting tab. */
+enum class ShortsLandscapeFeedOrder(val key: String, val label: String, val shortLabel: String) {
+    DATE_ADDED_NEWEST("date_added_newest", "Date added (newest)", "Newest"),
+    DATE_ADDED_OLDEST("date_added_oldest", "Date added (oldest)", "Oldest"),
+    RANDOM("random", "Random", "Random");
+
+    companion object {
+        fun fromKey(value: String?): ShortsLandscapeFeedOrder =
+            values().firstOrNull { it.key.equals(value.orEmpty(), ignoreCase = true) }
+                ?: DATE_ADDED_NEWEST
+    }
 }
 
 /**
@@ -548,17 +562,26 @@ object ShortsFeedSorter {
     /**
      * Sorts indexed entries as horizontal video candidates: every entry with
      * real width/height metadata where width > height (landscape orientation),
-     * sorted by most recently indexed first. Videos are identified from the
-     * actual Emby stream dimensions, so 1080p, 720p, 480p and other landscape
-     * resolutions are all included. Portrait Shorts are never returned here,
-     * keeping the horizontal feed separate from the vertical Shorts feed.
+     * ordered by the landscape feed's active sort tab. Videos are identified
+     * from the actual Emby stream dimensions, so 1080p, 720p, 480p and other
+     * landscape resolutions are all included. Portrait Shorts are never
+     * returned here, keeping the horizontal feed separate from the vertical
+     * Shorts feed.
+     *
+     * Date added uses the Emby `DateCreated` value (falling back to
+     * `PremiereDate`, `EndDate` and finally the local index timestamp). Random
+     * is deterministic for a given [randomSeed] so repository updates never
+     * reshuffle the feed under the user; requesting RANDOM again generates a
+     * fresh seed.
      */
     fun sortLandscape(
         entries: List<ShortsIndexEntry>,
-        aspectRatioThreshold: Double = ShortsClassifier.LANDSCAPE_DEFAULT_ASPECT_RATIO_THRESHOLD
+        aspectRatioThreshold: Double = ShortsClassifier.LANDSCAPE_DEFAULT_ASPECT_RATIO_THRESHOLD,
+        order: ShortsLandscapeFeedOrder = ShortsLandscapeFeedOrder.DATE_ADDED_NEWEST,
+        randomSeed: Int = 0
     ): List<ShortsIndexEntry> {
         val threshold = ShortsClassifier.normalizeAspectThreshold(aspectRatioThreshold)
-        return entries
+        val unique = entries
             .filter { entry ->
                 val width = entry.width ?: return@filter false
                 val height = entry.height ?: return@filter false
@@ -566,8 +589,26 @@ object ShortsFeedSorter {
                     width.toDouble() / height + 1e-9 >= threshold
             }
             .distinctBy { it.item.id }
-            .sortedWith(compareByDescending<ShortsIndexEntry> { it.indexedAt }.thenBy { it.item.id })
+        return when (order) {
+            ShortsLandscapeFeedOrder.DATE_ADDED_NEWEST -> unique.sortedWith(
+                compareByDescending<ShortsIndexEntry> { landscapeDateKey(it).isNotBlank() }
+                    .thenByDescending { landscapeDateKey(it) }
+                    .thenByDescending { it.indexedAt }
+                    .thenBy { it.item.id }
+            )
+            ShortsLandscapeFeedOrder.DATE_ADDED_OLDEST -> unique.sortedWith(
+                compareByDescending<ShortsIndexEntry> { landscapeDateKey(it).isNotBlank() }
+                    .thenBy { landscapeDateKey(it) }
+                    .thenByDescending { it.indexedAt }
+                    .thenBy { it.item.id }
+            )
+            ShortsLandscapeFeedOrder.RANDOM -> unique.shuffled(Random(randomSeed))
+        }
     }
+
+    /** Normalized Emby date-added key (second precision) for deterministic sorting. */
+    private fun landscapeDateKey(entry: ShortsIndexEntry): String =
+        recentKey(entry).take(19)
 
     /**
      * Keep the current feed position across index updates or interruptions.

@@ -591,6 +591,13 @@ class AppPreferences(
         get() = store.getString(KEY_SHORTS_LAST_LANDSCAPE_ITEM, null).orEmpty()
         set(value) = store.putString(KEY_SHORTS_LAST_LANDSCAPE_ITEM, value)
 
+    /** Persisted sort order for the independent landscape video feed. */
+    var shortsLandscapeFeedOrder: ShortsLandscapeFeedOrder
+        get() = ShortsLandscapeFeedOrder.fromKey(
+            store.getString(KEY_SHORTS_LANDSCAPE_FEED_ORDER, null)
+        )
+        set(value) = store.putString(KEY_SHORTS_LANDSCAPE_FEED_ORDER, value.key)
+
     // ------------------------------------------------------------------ App icon
 
     private val _appIconStyle = MutableStateFlow(
@@ -653,6 +660,7 @@ class AppPreferences(
         private const val KEY_SHORTS_CONTROL_SPACING = "shorts_control_spacing"
         private const val KEY_SHORTS_LAST_ITEM = "shorts_last_item_id"
         private const val KEY_SHORTS_LAST_LANDSCAPE_ITEM = "shorts_last_landscape_item_id"
+        private const val KEY_SHORTS_LANDSCAPE_FEED_ORDER = "shorts_landscape_feed_order"
         private const val KEY_SHORTS_LANDSCAPE_MAX_DURATION = "shorts_landscape_max_duration_seconds"
         private const val KEY_SHORTS_LANDSCAPE_ASPECT_THRESHOLD = "shorts_landscape_aspect_ratio_threshold"
         private const val KEY_APP_ICON_STYLE = "app_icon_style"

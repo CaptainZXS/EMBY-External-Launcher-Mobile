@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -232,6 +233,33 @@ class ShortsRepository(
         scope.launch(ioDispatcher) {
             scanMutex.withLock { loadStateLocked() }
         }
+    }
+
+    /**
+     * Reflect a favorite change persisted on the Emby server in the in-memory
+     * index state so both feeds show the new state immediately without waiting
+     * for the next scan (the server remains the source of truth on rescan).
+     */
+    fun updateUserFavorite(itemId: String, favorite: Boolean) {
+        if (itemId.isBlank()) return
+        _state.update { current ->
+            current.copy(
+                shorts = current.shorts.updateFavorite(itemId, favorite),
+                allVideos = current.allVideos.updateFavorite(itemId, favorite)
+            )
+        }
+    }
+
+    private fun List<ShortsIndexEntry>.updateFavorite(
+        itemId: String,
+        favorite: Boolean
+    ): List<ShortsIndexEntry> = map { entry ->
+        if (entry.item.id != itemId || entry.item.userData.favorite == favorite) entry
+        else entry.copy(
+            item = entry.item.copy(
+                userData = entry.item.userData.copy(favorite = favorite)
+            )
+        )
     }
 
     /** Clear an index that belongs to another server/user. */

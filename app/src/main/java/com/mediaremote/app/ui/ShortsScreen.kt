@@ -30,38 +30,50 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.SmartDisplay
-import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -89,8 +101,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -107,6 +121,8 @@ import coil.request.ImageRequest
 import com.mediaremote.app.SessionState
 import com.mediaremote.app.ShortsIndexEntry
 import com.mediaremote.app.ShortsLandscapeControlsPosition
+import com.mediaremote.app.ShortsLandscapeFeedOrder
+import com.mediaremote.app.ShortsPlaylistPickerState
 import com.mediaremote.app.ShortsScanProgress
 import com.mediaremote.app.ShortsScanStatus
 import com.mediaremote.app.ShortsUiEvent
@@ -120,6 +136,7 @@ import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
 import com.mediaremote.app.ui.theme.GlassLevel
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.theme.EmbyDesign
+import com.mediaremote.app.ui.fieldColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
@@ -241,8 +258,7 @@ fun ShortsScreen(
                     onBack = if (landscapeOnly) onExit else { { viewModel.setLandscapeMode(false) } },
                     backLabel = if (landscapeOnly) "Back" else "Back to portraits",
                     backContentDescription = if (landscapeOnly) "Close horizontal videos" else "Back to portraits",
-                    onOpenDetails = onOpenDetails,
-                    onOpenLibraries = onOpenLibraries
+                    onOpenDetails = onOpenDetails
                 )
             }
         } else if (state.items.isEmpty()) {
@@ -647,6 +663,51 @@ private fun ShortsPageBackdrop(
     }
 }
 
+/**
+ * Compact glass control used by both feeds' top bar. Own touch target consumes
+ * its own pointer input so taps on controls never toggle the player overlays.
+ */
+@Composable
+private fun ShortsCinemaIconButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = Color.White,
+    size: Dp = 40.dp,
+    enabled: Boolean = true,
+    loading: Boolean = false
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Color(0x99000000))
+            .border(1.dp, Color(0x33FFFFFF), CircleShape)
+            .clickable(role = Role.Button, enabled = enabled, onClick = onClick)
+            .semantics {
+                contentDescription = label
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                color = EmbyDesign.colors.accentBright,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(18.dp)
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) tint else tint.copy(alpha = 0.45f),
+                modifier = Modifier.size((size * 0.5f).coerceIn(18.dp, 22.dp))
+            )
+        }
+    }
+}
+
 @Composable
 private fun ShortsTopBar(
     state: ShortsUiState,
@@ -659,80 +720,81 @@ private fun ShortsTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = 0.75f),
-                    1f to Color.Transparent
-                )
-            )
             .windowInsetsPadding(WindowInsets.displayCutout)
-            .padding(start = 4.dp, end = 6.dp, top = 8.dp, bottom = 22.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(
+                start = EmbyDesign.spacing.sm,
+                end = EmbyDesign.spacing.md,
+                top = EmbyDesign.spacing.sm,
+                bottom = EmbyDesign.spacing.sm
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.sm)
     ) {
-        IconButton(onClick = onExit) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Close Shorts",
-                tint = Color.White
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(EmbyDesign.radius.pill))
+                .background(Color(0x99000000))
+                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(EmbyDesign.radius.pill))
+                .padding(start = 2.dp, end = EmbyDesign.spacing.md, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ShortsCinemaIconButton(
+                icon = Icons.Rounded.Close,
+                label = "Close Shorts",
+                onClick = onExit,
+                size = 36.dp
             )
-        }
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.SmartDisplay,
-                    contentDescription = null,
-                    tint = EmbyDesign.colors.accent,
-                    modifier = Modifier.size(17.dp)
-                )
-                Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(EmbyDesign.spacing.xs + 2.dp))
+            Icon(
+                imageVector = Icons.Rounded.SmartDisplay,
+                contentDescription = null,
+                tint = EmbyDesign.colors.accentBright,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Column {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White
+                    color = Color.White,
+                    maxLines = 1
                 )
-            }
-            if (state.scanning) {
-                val progressText = scanProgressText(state.scanProgress) ?: "Updating Shorts…"
-                Text(
-                    text = "Updating · $progressText",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.72f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (state.scanning) {
+                    val progressText = scanProgressText(state.scanProgress) ?: "Updating Shorts…"
+                    Text(
+                        text = "Updating · $progressText",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
+        Spacer(Modifier.weight(1f))
         if (!showingEnd && state.items.isNotEmpty()) {
             Surface(
-                color = Color(0x66000000),
-                shape = RoundedCornerShape(50),
+                color = Color(0x99000000),
+                shape = RoundedCornerShape(EmbyDesign.radius.pill),
                 border = BorderStroke(1.dp, Color(0x33FFFFFF))
             ) {
                 Text(
                     text = "${currentIndex + 1} / ${state.items.size}",
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-            Spacer(Modifier.width(2.dp))
-        }
-        IconButton(onClick = onRescan, enabled = !state.scanning) {
-            if (state.scanning) {
-                CircularProgressIndicator(
-                    color = EmbyDesign.colors.accent,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(18.dp)
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Rescan Shorts",
-                    tint = Color.White
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
         }
+        ShortsCinemaIconButton(
+            icon = Icons.Rounded.Refresh,
+            label = "Rescan Shorts",
+            onClick = onRescan,
+            enabled = !state.scanning,
+            loading = state.scanning,
+            size = 38.dp
+        )
     }
 }
 
@@ -743,11 +805,13 @@ private fun ShortsActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     scale: Float = 1f,
-    showLabel: Boolean = true
+    showLabel: Boolean = true,
+    tint: Color = Color.White,
+    highlighted: Boolean = false
 ) {
     val safeScale = if (scale.isFinite()) scale.coerceIn(0.8f, 1.25f) else 1f
     val visualDiameter = (40.dp * safeScale).coerceIn(32.dp, 46.dp)
-    val iconSize = (22.dp * safeScale).coerceIn(18.dp, 27.dp)
+    val iconSize = (21.dp * safeScale).coerceIn(18.dp, 26.dp)
     val columnWidth = if (showLabel) (64.dp * safeScale).coerceIn(52.dp, 76.dp) else 48.dp
     Column(
         modifier = modifier.width(columnWidth),
@@ -768,14 +832,19 @@ private fun ShortsActionButton(
                 modifier = Modifier
                     .size(visualDiameter)
                     .clip(CircleShape)
-                    .background(Color(0x8C000000))
-                    .border(1.dp, Color(0x33FFFFFF), CircleShape),
+                    .background(if (highlighted) Color(0xB3092E16) else Color(0x99000000))
+                    .border(
+                        1.dp,
+                        if (highlighted) EmbyDesign.colors.accent.copy(alpha = 0.75f)
+                        else Color(0x38FFFFFF),
+                        CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = if (highlighted) EmbyDesign.colors.accentBright else tint,
                     modifier = Modifier.size(iconSize)
                 )
             }
@@ -814,33 +883,33 @@ private fun ShortsBottomInfo(
             .background(
                 Brush.verticalGradient(
                     0f to Color.Transparent,
-                    0.30f to Color.Black.copy(alpha = 0.55f),
-                    1f to Color.Black.copy(alpha = 0.90f)
+                    0.38f to Color.Black.copy(alpha = 0.44f),
+                    1f to Color.Black.copy(alpha = 0.84f)
                 )
             )
             .windowInsetsPadding(WindowInsets.displayCutout)
             .padding(
                 start = EmbyDesign.spacing.lg,
                 end = 80.dp,
-                top = 42.dp,
+                top = EmbyDesign.spacing.xxxl,
                 bottom = bottomInset + EmbyDesign.spacing.lg
             )
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val libraryLabel = entry.libraryName.ifBlank { "Shorts" }
             Surface(
-                color = Color(0x73000000),
-                shape = RoundedCornerShape(50),
+                color = Color(0x80000000),
+                shape = RoundedCornerShape(EmbyDesign.radius.pill),
                 border = BorderStroke(1.dp, Color(0x33FFFFFF))
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.VideoLibrary,
                         contentDescription = null,
-                        tint = EmbyDesign.colors.accent,
+                        tint = EmbyDesign.colors.accentBright,
                         modifier = Modifier.size(13.dp)
                     )
                     Spacer(Modifier.width(5.dp))
@@ -855,7 +924,7 @@ private fun ShortsBottomInfo(
             }
             val metaLine = shortMetadataLine(entry)
             if (metaLine.isNotBlank()) {
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(EmbyDesign.spacing.sm))
                 Text(
                     text = metaLine,
                     style = MaterialTheme.typography.labelSmall,
@@ -865,7 +934,7 @@ private fun ShortsBottomInfo(
                 )
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(EmbyDesign.spacing.sm))
         Text(
             text = item.name.ifBlank { "Emby Short" },
             style = MaterialTheme.typography.titleLarge,
@@ -875,7 +944,7 @@ private fun ShortsBottomInfo(
             overflow = TextOverflow.Ellipsis
         )
         if (item.overview.isNotBlank()) {
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(EmbyDesign.spacing.xs))
             Text(
                 text = item.overview,
                 style = MaterialTheme.typography.bodySmall,
@@ -884,7 +953,7 @@ private fun ShortsBottomInfo(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(EmbyDesign.spacing.md))
         ShortsProgressBar(
             viewModel = viewModel,
             activeItemId = state.player.activeItemId,
@@ -926,21 +995,21 @@ private fun ShortsProgressBar(
             modifier = Modifier
                 .weight(1f)
                 .height(3.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(Color(0x55FFFFFF))
+                .clip(RoundedCornerShape(EmbyDesign.radius.pill))
+                .background(Color(0x4DFFFFFF))
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(fraction)
                     .height(3.dp)
-                    .background(EmbyDesign.colors.accent)
+                    .background(EmbyDesign.colors.accentBright)
             )
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(EmbyDesign.spacing.md))
         Text(
             text = "${formatPlaybackMillis(positionMs)} / ${formatPlaybackMillis(total)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.85f),
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White.copy(alpha = 0.9f),
             maxLines = 1
         )
     }
@@ -1252,9 +1321,9 @@ private fun ShortsEndPage(
 }
 
 /**
- * Horizontal landscape Shorts feed. Shares the single playback controller and
- * PlayerView with the vertical feed, so only one Emby playback session exists
- * at a time.
+ * Independent horizontal landscape video feed. Uses this route's own
+ * ShortsViewModel, pager, event flow and playback controller, so vertical
+ * Shorts playback is never affected by landscape UI or sorting changes.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -1266,8 +1335,7 @@ private fun ShortsLandscapeFeed(
     onBack: () -> Unit,
     backLabel: String,
     backContentDescription: String,
-    onOpenDetails: (String) -> Unit,
-    onOpenLibraries: () -> Unit
+    onOpenDetails: (String) -> Unit
 ) {
     val items = state.landscapeItems
     val serverUrl = session.session.serverUrl
@@ -1296,19 +1364,59 @@ private fun ShortsLandscapeFeed(
         ?: latestItems.size
 
     var controlsVisible by remember { mutableStateOf(true) }
+    // Fullscreen (cinema) hides every overlay and reveals on a screen tap.
+    // Lock hides every overlay except the unlock button; swipes still navigate.
+    var cinemaMode by remember { mutableStateOf(false) }
+    var controlsLocked by remember { mutableStateOf(false) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    val chromeVisible = !cinemaMode && !controlsLocked
+    val effectiveControlsVisible = chromeVisible && controlsVisible
     val playerSettings = state.settings
+
+    BackHandler(enabled = state.playlistPicker.open) {
+        viewModel.closePlaylistPicker()
+    }
+
     val gestures = rememberShortsGestures(
         settings = playerSettings,
-        onTap = { if (!showingEnd) controlsVisible = !controlsVisible },
+        onTap = {
+            if (showingEnd || state.playlistPicker.open) return@rememberShortsGestures
+            when {
+                controlsLocked -> Unit // Unlock only through the lock button.
+                cinemaMode -> {
+                    cinemaMode = false
+                    controlsVisible = true
+                }
+                else -> controlsVisible = !controlsVisible
+            }
+        },
         onHoldStart = { viewModel.beginHoldToSeek2x() },
-        onHoldEnd = { viewModel.endHoldToSeek2x() }
+        onHoldEnd = { viewModel.endHoldToSeek2x() },
+        edgeGesturesEnabled = chromeVisible
     )
 
     // Restore the ViewModel's feed position when items are reordered/removed.
+    // During a sort change the ViewModel suppresses intermediate page callbacks
+    // so the active playback session is never stopped.
     LaunchedEffect(anchorIndex, latestItems.size) {
+        if (viewModel.isLandscapeFeedSyncing) return@LaunchedEffect
         if (anchorIndex < 0 || anchorIndex > latestItems.size) return@LaunchedEffect
         if (anchorIndex != pagerState.currentPage && !pagerState.isScrollInProgress) {
             pagerState.scrollToPage(anchorIndex)
+        }
+    }
+
+    LaunchedEffect(state.landscapeFeedOrder, state.landscapeRandomSeed) {
+        if (!viewModel.isLandscapeFeedSyncing) return@LaunchedEffect
+        val target = state.landscapeAnchorItemId?.let { anchor ->
+            latestItems.indexOfFirst { it.item.id == anchor }
+        } ?: -1
+        try {
+            if (target in 0..latestItems.size && target != pagerState.currentPage) {
+                pagerState.scrollToPage(target)
+            }
+        } finally {
+            viewModel.endLandscapeFeedSync()
         }
     }
 
@@ -1351,13 +1459,34 @@ private fun ShortsLandscapeFeed(
     }
 
     // Controls fade away during uninterrupted playback and return on tap or
-    // whenever the page, error or ended state changes.
-    LaunchedEffect(state.landscapeAnchorItemId) { controlsVisible = true }
+    // whenever the page, error or ended state changes. Cinema/lock modes stay
+    // hidden until explicitly revealed.
+    LaunchedEffect(state.landscapeAnchorItemId) {
+        if (chromeVisible) {
+            controlsVisible = true
+            sortMenuExpanded = false
+        }
+    }
     LaunchedEffect(player.error, player.ended) {
-        if (player.error != null || player.ended) controlsVisible = true
+        if (player.error != null || player.ended) {
+            cinemaMode = false
+            controlsLocked = false
+            controlsVisible = true
+        }
+    }
+    LaunchedEffect(state.playlistPicker.open) {
+        if (state.playlistPicker.open) {
+            sortMenuExpanded = false
+            cinemaMode = false
+            controlsLocked = false
+            controlsVisible = true
+        }
     }
     LaunchedEffect(
-        controlsVisible,
+        effectiveControlsVisible,
+        cinemaMode,
+        controlsLocked,
+        state.playlistPicker.open,
         player.activeItemId,
         player.playing,
         player.loading,
@@ -1366,19 +1495,21 @@ private fun ShortsLandscapeFeed(
         playerSettings.autoHideControls,
         playerSettings.controlsAutoHideMs
     ) {
-        if (playerSettings.autoHideControls && controlsVisible && player.playing && !player.loading &&
-            player.error == null && !player.ended
+        if (playerSettings.autoHideControls && effectiveControlsVisible && player.playing &&
+            !player.loading && player.error == null && !player.ended && !state.playlistPicker.open
         ) {
             delay(playerSettings.controlsAutoHideMs.coerceAtLeast(0).toLong())
             val latest = viewModel.state.value.player
             if (latest.playing && latest.error == null && !latest.ended) {
                 controlsVisible = false
+                sortMenuExpanded = false
             }
         }
     }
 
     val exoPlayer = if (player.playerGeneration > 0) viewModel.playerForView() else null
     val showPlayer = player.activeItemId != null && player.error == null
+    val showIndicators = playerSettings.showGestureIndicators && chromeVisible
 
     Box(
         modifier = Modifier
@@ -1430,22 +1561,49 @@ private fun ShortsLandscapeFeed(
         }
 
         ShortsSpeedIndicator(
-            fastForwarding = player.fastForwarding && playerSettings.showGestureIndicators,
+            fastForwarding = player.fastForwarding && showIndicators,
             speed = player.fastForwardSpeed,
             modifier = Modifier.align(Alignment.Center)
         )
 
-        ShortsGestureIndicatorLayer(
-            feedback = gestures.feedback,
-            landscape = true,
-            controlsPosition = playerSettings.landscapeControlsPosition,
-            modifier = Modifier.fillMaxSize()
-        )
+        if (showIndicators) {
+            ShortsGestureIndicatorLayer(
+                feedback = gestures.feedback,
+                landscape = true,
+                controlsPosition = playerSettings.landscapeControlsPosition,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Only the lock button remains when the interface is locked. Everything
+        // else (including timestamps and scrims) is removed for a clean frame.
+        AnimatedVisibility(
+            visible = controlsLocked && !showingEnd,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(200)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(
+                    end = EmbyDesign.spacing.md,
+                    top = EmbyDesign.spacing.sm
+                )
+        ) {
+            ShortsCinemaIconButton(
+                icon = Icons.Rounded.LockOpen,
+                label = "Unlock controls",
+                tint = EmbyDesign.colors.accentBright,
+                onClick = {
+                    controlsLocked = false
+                    controlsVisible = true
+                }
+            )
+        }
 
         AnimatedVisibility(
-            visible = controlsVisible || showingEnd,
+            visible = showingEnd || effectiveControlsVisible,
             enter = fadeIn(tween(160)),
-            exit = fadeOut(tween(260)),
+            exit = fadeOut(tween(240)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -1454,9 +1612,27 @@ private fun ShortsLandscapeFeed(
                 state = state,
                 currentIndex = currentPage,
                 showingEnd = showingEnd,
+                cinemaMode = cinemaMode,
+                sortMenuExpanded = sortMenuExpanded,
+                onToggleSortMenu = { sortMenuExpanded = !sortMenuExpanded },
+                onSelectOrder = { order ->
+                    viewModel.setLandscapeOrder(order)
+                    sortMenuExpanded = false
+                },
                 onBack = onBack,
                 backContentDescription = backContentDescription,
-                onRescan = { viewModel.rescan() }
+                onRescan = { viewModel.rescan() },
+                onToggleFullscreen = {
+                    cinemaMode = !cinemaMode
+                    controlsVisible = true
+                    sortMenuExpanded = false
+                },
+                onLock = {
+                    controlsLocked = true
+                    cinemaMode = false
+                    controlsVisible = false
+                    sortMenuExpanded = false
+                }
             )
         }
 
@@ -1498,86 +1674,689 @@ private fun ShortsLandscapeFeed(
                 }
             }
 
+            // Aligned directly to the side so no full-screen hit box ever
+            // intercepts horizontal pager swipes.
             AnimatedVisibility(
-                visible = controlsVisible && playerSettings.showPlaybackControls,
+                visible = effectiveControlsVisible && playerSettings.showPlaybackControls,
                 enter = fadeIn(tween(160)),
                 exit = fadeOut(tween(240)),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .align(
+                        if (playerSettings.landscapeControlsPosition == ShortsLandscapeControlsPosition.RIGHT) {
+                            Alignment.CenterEnd
+                        } else {
+                            Alignment.CenterStart
+                        }
+                    )
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(
+                        start = if (playerSettings.landscapeControlsPosition == ShortsLandscapeControlsPosition.RIGHT) {
+                            0.dp
+                        } else {
+                            EmbyDesign.spacing.md
+                        },
+                        end = if (playerSettings.landscapeControlsPosition == ShortsLandscapeControlsPosition.RIGHT) {
+                            EmbyDesign.spacing.md
+                        } else {
+                            0.dp
+                        }
+                    )
             ) {
-                val onRight = playerSettings.landscapeControlsPosition == ShortsLandscapeControlsPosition.RIGHT
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.displayCutout)
-                        .padding(top = 56.dp, bottom = EmbyDesign.spacing.md)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(
+                        playerSettings.controlSpacing.spacingDp.dp.coerceIn(4.dp, 10.dp)
+                    )
                 ) {
-                    // Landscape action column: vertically centered on the right
-                    // edge by default, compact icon-only buttons with 48 dp
-                    // touch targets, kept clear of the top bar and bottom bar.
-                    Column(
-                        modifier = Modifier
-                            .align(if (onRight) Alignment.CenterEnd else Alignment.CenterStart)
-                            .padding(
-                                start = if (onRight) 0.dp else EmbyDesign.spacing.md,
-                                end = if (onRight) EmbyDesign.spacing.md else 0.dp
-                            ),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(playerSettings.controlSpacing.spacingDp.dp)
-                    ) {
-                        ShortsActionButton(
-                            icon = if (player.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            label = if (player.playing) "Pause" else "Play",
-                            scale = playerSettings.controlScale.scale,
-                            showLabel = false,
-                            onClick = {
-                                viewModel.togglePlayPause()
-                                controlsVisible = true
-                            }
-                        )
-                        ShortsActionButton(
-                            icon = if (player.muted) Icons.AutoMirrored.Rounded.VolumeOff
-                            else Icons.AutoMirrored.Rounded.VolumeUp,
-                            label = if (player.muted) "Unmute" else "Mute",
-                            scale = playerSettings.controlScale.scale,
-                            showLabel = false,
-                            onClick = {
-                                viewModel.toggleMute()
-                                controlsVisible = true
-                            }
-                        )
-                        ShortsActionButton(
-                            icon = Icons.Rounded.Info,
-                            label = "Details",
-                            scale = playerSettings.controlScale.scale,
-                            showLabel = false,
-                            onClick = {
-                                controlsVisible = true
-                                onOpenDetails(currentEntry.item.id)
-                            }
-                        )
-                        ShortsActionButton(
-                            icon = Icons.Rounded.VideoLibrary,
-                            label = "Libraries",
-                            scale = playerSettings.controlScale.scale,
-                            showLabel = false,
-                            onClick = onOpenLibraries
-                        )
-                    }
+                    val isFavorite = currentEntry.item.userData.favorite
+                    ShortsActionButton(
+                        icon = if (player.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        label = if (player.playing) "Pause" else "Play",
+                        scale = playerSettings.controlScale.scale,
+                        showLabel = false,
+                        onClick = {
+                            viewModel.togglePlayPause()
+                            controlsVisible = true
+                        }
+                    )
+                    ShortsActionButton(
+                        icon = if (player.muted) Icons.AutoMirrored.Rounded.VolumeOff
+                        else Icons.AutoMirrored.Rounded.VolumeUp,
+                        label = if (player.muted) "Unmute" else "Mute",
+                        scale = playerSettings.controlScale.scale,
+                        showLabel = false,
+                        onClick = {
+                            viewModel.toggleMute()
+                            controlsVisible = true
+                        }
+                    )
+                    ShortsActionButton(
+                        icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        label = if (isFavorite) "Remove from favorites" else "Add to favorites",
+                        scale = playerSettings.controlScale.scale,
+                        showLabel = false,
+                        highlighted = isFavorite,
+                        onClick = {
+                            viewModel.toggleLandscapeFavorite(currentEntry.item.id)
+                            controlsVisible = true
+                        }
+                    )
+                    ShortsActionButton(
+                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        label = "Add to playlist",
+                        scale = playerSettings.controlScale.scale,
+                        showLabel = false,
+                        onClick = {
+                            controlsVisible = true
+                            viewModel.openPlaylistPicker(currentEntry.item.id)
+                        }
+                    )
+                    ShortsActionButton(
+                        icon = Icons.Rounded.Info,
+                        label = "Details",
+                        scale = playerSettings.controlScale.scale,
+                        showLabel = false,
+                        onClick = {
+                            controlsVisible = true
+                            onOpenDetails(currentEntry.item.id)
+                        }
+                    )
                 }
             }
 
             AnimatedVisibility(
-                visible = controlsVisible,
+                visible = effectiveControlsVisible,
                 enter = fadeIn(tween(160)),
                 exit = fadeOut(tween(240)),
                 modifier = Modifier.align(Alignment.BottomStart)
             ) {
-                ShortsBottomInfo(
-                    state = state,
-                    entry = currentEntry,
+                ShortsLandscapeBottomInfo(entry = currentEntry)
+            }
+
+            // All time information (elapsed, total, remaining) lives on the
+            // right-hand side, paired with a thin cinematic bottom progress line.
+            AnimatedVisibility(
+                visible = effectiveControlsVisible,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(240)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            ) {
+                ShortsLandscapeTimeline(
                     viewModel = viewModel,
-                    wide = true
+                    activeItemId = player.activeItemId,
+                    durationHintMs = player.durationMs.takeIf { it > 0L }
+                        ?: ((currentEntry.durationSeconds ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L),
+                    bottomInset = bottomInset
                 )
+            }
+        }
+
+        // Transient confirmation for favorite and playlist actions.
+        AnimatedVisibility(
+            visible = state.landscapeActionMessage.isNotBlank() && chromeVisible,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(240)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = bottomInset + 64.dp)
+        ) {
+            Surface(
+                color = Color(0xE6141414),
+                shape = RoundedCornerShape(EmbyDesign.radius.pill),
+                border = BorderStroke(1.dp, Color(0x3AFFFFFF))
+            ) {
+                Text(
+                    text = state.landscapeActionMessage,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        if (state.playlistPicker.open) {
+            ShortsPlaylistDialog(
+                picker = state.playlistPicker,
+                onDismiss = { viewModel.closePlaylistPicker() },
+                onAdd = { playlistId -> viewModel.addItemToPlaylist(playlistId) },
+                onCreate = { name -> viewModel.createPlaylistAndAdd(name) },
+                onRetry = { viewModel.openPlaylistPicker(state.playlistPicker.itemId.orEmpty()) }
+            )
+        }
+    }
+}
+
+/** Compact landscape metadata: title and library context only, no time info. */
+@Composable
+private fun ShortsLandscapeBottomInfo(entry: ShortsIndexEntry) {
+    val item = entry.item
+    val bottomInset = LocalEmbyContentBottomInset.current
+    Column(
+        modifier = Modifier
+            .widthIn(max = 460.dp)
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    1f to Color.Black.copy(alpha = 0.66f)
+                )
+            )
+            .windowInsetsPadding(WindowInsets.displayCutout)
+            .padding(
+                start = EmbyDesign.spacing.lg,
+                end = EmbyDesign.spacing.md,
+                top = EmbyDesign.spacing.xxxl,
+                bottom = bottomInset + EmbyDesign.spacing.xl
+            )
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(
+                color = Color(0x80000000),
+                shape = RoundedCornerShape(EmbyDesign.radius.pill),
+                border = BorderStroke(1.dp, Color(0x33FFFFFF))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VideoLibrary,
+                        contentDescription = null,
+                        tint = EmbyDesign.colors.accentBright,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = entry.libraryName.ifBlank { "Videos" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            val meta = landscapeMetadataLine(entry)
+            if (meta.isNotBlank()) {
+                Spacer(Modifier.width(EmbyDesign.spacing.sm))
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.75f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = item.name.ifBlank { "Emby video" },
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Right-aligned playback timestamp (elapsed / total plus remaining) with a
+ * slim full-width progress line at the bottom edge.
+ */
+@Composable
+private fun ShortsLandscapeTimeline(
+    viewModel: ShortsViewModel,
+    activeItemId: String?,
+    durationHintMs: Long,
+    bottomInset: Dp
+) {
+    var positionMs by remember(activeItemId) {
+        mutableStateOf(viewModel.currentPositionMs().coerceAtLeast(0L))
+    }
+    var durationMs by remember(activeItemId) {
+        mutableStateOf(viewModel.durationMs().takeIf { it > 0L } ?: durationHintMs)
+    }
+    LaunchedEffect(activeItemId) {
+        while (isActive) {
+            positionMs = viewModel.currentPositionMs().coerceAtLeast(0L)
+            val duration = viewModel.durationMs()
+            if (duration > 0L) durationMs = duration
+            else if (durationMs <= 0L && durationHintMs > 0L) durationMs = durationHintMs
+            delay(PROGRESS_UPDATE_MS)
+        }
+    }
+    val total = durationMs.takeIf { it > 0L } ?: durationHintMs
+    val fraction = if (total > 0L) {
+        (positionMs.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val remaining = (total - positionMs).coerceAtLeast(0L)
+
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(
+                    end = EmbyDesign.spacing.md,
+                    bottom = bottomInset + EmbyDesign.spacing.sm
+                ),
+            contentAlignment = Alignment.BottomEnd
+        ) {
+            Surface(
+                color = Color(0xA6000000),
+                shape = RoundedCornerShape(EmbyDesign.radius.pill),
+                border = BorderStroke(1.dp, Color(0x33FFFFFF))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = formatPlaybackMillis(positionMs),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = " / ${formatPlaybackMillis(total)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.65f),
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.width(EmbyDesign.spacing.sm))
+                    Text(
+                        text = "-${formatPlaybackMillis(remaining)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmbyDesign.colors.accentBright,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .background(Color(0x44FFFFFF))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .height(3.dp)
+                    .background(EmbyDesign.colors.accentBright)
+            )
+        }
+    }
+}
+
+/** Minimal glass top bar with the landscape sorting tab and fullscreen/lock controls. */
+@Composable
+private fun ShortsLandscapeTopBar(
+    state: ShortsUiState,
+    currentIndex: Int,
+    showingEnd: Boolean,
+    cinemaMode: Boolean,
+    sortMenuExpanded: Boolean,
+    onToggleSortMenu: () -> Unit,
+    onSelectOrder: (ShortsLandscapeFeedOrder) -> Unit,
+    onBack: () -> Unit,
+    backContentDescription: String,
+    onRescan: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onLock: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.displayCutout)
+            .padding(
+                start = EmbyDesign.spacing.sm,
+                end = EmbyDesign.spacing.md,
+                top = EmbyDesign.spacing.sm,
+                bottom = EmbyDesign.spacing.sm
+            ),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.xs)
+    ) {
+        ShortsCinemaIconButton(
+            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+            label = backContentDescription,
+            onClick = onBack,
+            size = 36.dp
+        )
+        ShortsLandscapeSortTab(
+            order = state.landscapeFeedOrder,
+            expanded = sortMenuExpanded,
+            onToggle = onToggleSortMenu,
+            onSelect = onSelectOrder
+        )
+        Spacer(Modifier.weight(1f))
+        if (!showingEnd && state.landscapeItems.isNotEmpty()) {
+            Surface(
+                color = Color(0x99000000),
+                shape = RoundedCornerShape(EmbyDesign.radius.pill),
+                border = BorderStroke(1.dp, Color(0x33FFFFFF))
+            ) {
+                Text(
+                    text = "${currentIndex + 1} / ${state.landscapeItems.size}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+            }
+        }
+        ShortsCinemaIconButton(
+            icon = Icons.Rounded.Refresh,
+            label = "Rescan Shorts",
+            onClick = onRescan,
+            enabled = !state.scanning,
+            loading = state.scanning,
+            size = 36.dp
+        )
+        ShortsCinemaIconButton(
+            icon = if (cinemaMode) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+            label = if (cinemaMode) "Exit fullscreen" else "Enter fullscreen",
+            onClick = onToggleFullscreen,
+            size = 36.dp
+        )
+        ShortsCinemaIconButton(
+            icon = Icons.Rounded.Lock,
+            label = "Lock controls",
+            onClick = onLock,
+            size = 36.dp
+        )
+    }
+}
+
+/** Sorting tab for the landscape feed: Date Added (newest/oldest) and Random. */
+@Composable
+private fun ShortsLandscapeSortTab(
+    order: ShortsLandscapeFeedOrder,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onSelect: (ShortsLandscapeFeedOrder) -> Unit
+) {
+    Column {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(EmbyDesign.radius.pill))
+                .background(Color(0x99000000))
+                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(EmbyDesign.radius.pill))
+                .clickable(role = Role.Button, onClick = onToggle)
+                .semantics {
+                    contentDescription = "Sort landscape videos"
+                    role = Role.Button
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Sort,
+                contentDescription = null,
+                tint = EmbyDesign.colors.accentBright,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = order.shortLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White,
+                maxLines = 1
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                imageVector = Icons.Rounded.ArrowDropDown,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.75f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(160))
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .widthIn(min = 210.dp)
+                    .clip(RoundedCornerShape(EmbyDesign.radius.lg))
+                    .background(Color(0xF0141414))
+                    .border(1.dp, Color(0x3AFFFFFF), RoundedCornerShape(EmbyDesign.radius.lg))
+                    .padding(vertical = 4.dp)
+            ) {
+                ShortsLandscapeFeedOrder.values().forEach { option ->
+                    val selected = option == order
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button) {
+                                onSelect(option)
+                                onToggle()
+                            }
+                            .semantics {
+                                contentDescription = option.label
+                                role = Role.Button
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (selected) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = null,
+                            tint = if (selected) EmbyDesign.colors.accentBright
+                            else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (selected) Color.White else Color.White.copy(alpha = 0.78f),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Emby-backed Add to Playlist dialog for the landscape player. */
+@Composable
+private fun ShortsPlaylistDialog(
+    picker: ShortsPlaylistPickerState,
+    onDismiss: () -> Unit,
+    onAdd: (String) -> Unit,
+    onCreate: (String) -> Unit,
+    onRetry: () -> Unit
+) {
+    var newName by remember(picker.itemId) { mutableStateOf("") }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xB3000000))
+            .clickable(role = Role.Button, onClick = onDismiss)
+            .semantics {
+                contentDescription = "Dismiss playlist picker"
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        GlassSurface(
+            modifier = Modifier
+                .widthIn(max = 400.dp)
+                .fillMaxWidth()
+                .padding(horizontal = EmbyDesign.spacing.lg),
+            level = GlassLevel.DIALOG,
+            shape = RoundedCornerShape(EmbyDesign.radius.xl),
+            contentPadding = PaddingValues(EmbyDesign.spacing.lg)
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        contentDescription = null,
+                        tint = EmbyDesign.colors.accentBright,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(EmbyDesign.spacing.sm))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "Add to Playlist",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = EmbyDesign.colors.textPrimary,
+                            maxLines = 1
+                        )
+                        if (picker.itemName.isNotBlank()) {
+                            Text(
+                                text = picker.itemName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmbyDesign.colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    ShortsCinemaIconButton(
+                        icon = Icons.Rounded.Close,
+                        label = "Close playlist picker",
+                        onClick = onDismiss,
+                        size = 34.dp
+                    )
+                }
+                Spacer(Modifier.height(EmbyDesign.spacing.md))
+                when {
+                    picker.loading -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = EmbyDesign.spacing.lg),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            CircularProgressIndicator(
+                                color = EmbyDesign.colors.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(EmbyDesign.spacing.sm))
+                            Text(
+                                text = "Loading playlists…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmbyDesign.colors.textSecondary
+                            )
+                        }
+                    }
+                    picker.error.isNotBlank() -> {
+                        Text(
+                            text = picker.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = EmbyDesign.colors.error
+                        )
+                        Spacer(Modifier.height(EmbyDesign.spacing.sm))
+                        EmbySecondaryButton(
+                            text = "Try again",
+                            onClick = onRetry,
+                            compact = true
+                        )
+                    }
+                    else -> {
+                        if (picker.playlists.isEmpty()) {
+                            Text(
+                                text = "No playlists yet. Create one below to add this video.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmbyDesign.colors.textSecondary
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 220.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.xs)
+                            ) {
+                                picker.playlists.forEach { playlist ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(EmbyDesign.radius.sm))
+                                            .background(
+                                                if (playlist.containsItem) EmbyDesign.colors.accentSoft
+                                                else EmbyDesign.colors.surface
+                                            )
+                                            .clickable(
+                                                enabled = !picker.busy && !playlist.containsItem
+                                            ) { onAdd(playlist.id) }
+                                            .padding(
+                                                horizontal = EmbyDesign.spacing.md,
+                                                vertical = EmbyDesign.spacing.sm
+                                            ),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = if (playlist.containsItem) Icons.Rounded.CheckCircle
+                                            else Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                            contentDescription = null,
+                                            tint = if (playlist.containsItem) EmbyDesign.colors.accentBright
+                                            else EmbyDesign.colors.textSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(EmbyDesign.spacing.sm))
+                                        Text(
+                                            text = playlist.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = EmbyDesign.colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = if (playlist.containsItem) "Added" else "Add",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (playlist.containsItem) EmbyDesign.colors.accentBright
+                                            else EmbyDesign.colors.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(EmbyDesign.spacing.md))
+                        OutlinedTextField(
+                            value = newName,
+                            onValueChange = { newName = it },
+                            label = { Text("New playlist name") },
+                            singleLine = true,
+                            enabled = !picker.busy,
+                            colors = fieldColors(),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(EmbyDesign.spacing.sm))
+                        EmbyPrimaryButton(
+                            text = if (picker.busy) "Saving…" else "Create and add",
+                            onClick = {
+                                val name = newName.trim()
+                                if (name.isNotBlank() && !picker.busy) {
+                                    newName = ""
+                                    onCreate(name)
+                                }
+                            },
+                            enabled = newName.isNotBlank() && !picker.busy,
+                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (picker.message.isNotBlank()) {
+                            Spacer(Modifier.height(EmbyDesign.spacing.sm))
+                            Text(
+                                text = picker.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmbyDesign.colors.accentBright
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1665,99 +2444,6 @@ private fun ShortsLandscapePageBackdrop(
                     )
                 )
         )
-    }
-}
-
-/**
- * Top bar for the landscape feed: back to the portrait Shorts feed, title and
- * progress counter.
- */
-@Composable
-private fun ShortsLandscapeTopBar(
-    state: ShortsUiState,
-    currentIndex: Int,
-    showingEnd: Boolean,
-    onBack: () -> Unit,
-    backContentDescription: String,
-    onRescan: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = 0.75f),
-                    1f to Color.Transparent
-                )
-            )
-            .windowInsetsPadding(WindowInsets.displayCutout)
-            .padding(start = 4.dp, end = 6.dp, top = 8.dp, bottom = 22.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                imageVector = Icons.Rounded.ArrowBack,
-                contentDescription = backContentDescription,
-                tint = Color.White
-            )
-        }
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Tv,
-                    contentDescription = null,
-                    tint = EmbyDesign.colors.accent,
-                    modifier = Modifier.size(17.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Horizontal Videos",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
-                )
-            }
-            if (state.scanning) {
-                val progressText = scanProgressText(state.scanProgress) ?: "Updating Shorts…"
-                Text(
-                    text = "Updating · $progressText",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.72f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        if (!showingEnd && state.landscapeItems.isNotEmpty()) {
-            Surface(
-                color = Color(0x66000000),
-                shape = RoundedCornerShape(50),
-                border = BorderStroke(1.dp, Color(0x33FFFFFF))
-            ) {
-                Text(
-                    text = "${currentIndex + 1} / ${state.landscapeItems.size}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-            Spacer(Modifier.width(2.dp))
-        }
-        IconButton(onClick = onRescan, enabled = !state.scanning) {
-            if (state.scanning) {
-                CircularProgressIndicator(
-                    color = EmbyDesign.colors.accent,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(18.dp)
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Rescan Shorts",
-                    tint = Color.White
-                )
-            }
-        }
     }
 }
 
@@ -1851,7 +2537,7 @@ private fun ShortsLandscapeEndPage(
             EmbySecondaryButton(
                 text = backLabel,
                 onClick = onBack,
-                icon = Icons.Rounded.ArrowBack,
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -1875,6 +2561,18 @@ private fun shortMetadataLine(entry: ShortsIndexEntry): String {
     val duration = entry.durationSeconds ?: (item.runTimeTicks / 10_000_000.0).takeIf { it > 0.0 }
     if (duration != null) parts.add(formatShortDuration(duration))
     if (duration == null) parts.add("Emby video")
+    item.productionYear?.takeIf { it > 0 }?.let { parts.add(it.toString()) }
+    item.communityRating?.takeIf { it > 0f }?.let {
+        parts.add(String.format(Locale.US, "★ %.1f", it))
+    }
+    return parts.joinToString(" · ")
+}
+
+/** Landscape metadata excludes duration so all time info stays on the right. */
+private fun landscapeMetadataLine(entry: ShortsIndexEntry): String {
+    val item = entry.item
+    val parts = mutableListOf<String>()
+    if (item.isEpisode && item.seriesName.isNotBlank()) parts.add(item.seriesName)
     item.productionYear?.takeIf { it > 0 }?.let { parts.add(it.toString()) }
     item.communityRating?.takeIf { it > 0f }?.let {
         parts.add(String.format(Locale.US, "★ %.1f", it))

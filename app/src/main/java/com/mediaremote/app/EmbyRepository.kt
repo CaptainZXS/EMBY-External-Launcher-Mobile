@@ -1494,6 +1494,93 @@ class EmbyRepository(
         }
     }
 
+    // ------------------------------------------------------------------ playlists
+
+    /** Playlists visible to the active Emby user (verified PlaylistServiceApi endpoints). */
+    suspend fun getPlaylists(): ApiResult<List<EmbyItem>> {
+        val result = getItems(
+            ItemQuery(
+                includeItemTypes = listOf("Playlist"),
+                recursive = true,
+                sortBy = listOf("SortName"),
+                sortOrder = "Ascending",
+                limit = 200,
+                fields = CARD_DETAIL_FIELDS
+            )
+        )
+        return when (result) {
+            is ApiResult.Error -> result
+            is ApiResult.Success -> ApiResult.Success(result.value.items)
+        }
+    }
+
+    /** Ids already present in [playlistId], used to show membership in the picker. */
+    suspend fun getPlaylistItemIds(playlistId: String): ApiResult<Set<String>> {
+        if (playlistId.isBlank()) return ApiResult.Error("BAD_REQUEST", "No playlist was selected.")
+        return when (val result = requestJson(
+            "GET",
+            "/Playlists/${EmbyFormat.encode(playlistId)}/Items",
+            params = listOf("UserId" to userIdPath(), "Limit" to "500")
+        )) {
+            is ApiResult.Error -> result
+            is ApiResult.Success -> {
+                val ids = mutableSetOf<String>()
+                result.value.optJSONArray("Items")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val id = array.optJSONObject(i)?.str("Id").orEmpty()
+                        if (id.isNotBlank()) ids.add(id)
+                    }
+                }
+                ApiResult.Success(ids)
+            }
+        }
+    }
+
+    /** Add [itemId] to an existing Emby playlist. */
+    suspend fun addToPlaylist(playlistId: String, itemId: String): ApiResult<Unit> {
+        if (playlistId.isBlank() || itemId.isBlank()) {
+            return ApiResult.Error("BAD_REQUEST", "No playlist or item was selected.")
+        }
+        return when (val result = requestJson(
+            "POST",
+            "/Playlists/${EmbyFormat.encode(playlistId)}/Items",
+            params = listOf("UserId" to userIdPath(), "Ids" to itemId)
+        )) {
+            is ApiResult.Error -> result
+            is ApiResult.Success -> ApiResult.Success(Unit)
+        }
+    }
+
+    /** Create a new Emby playlist initialized with [itemId]. */
+    suspend fun createPlaylist(name: String, itemId: String): ApiResult<EmbyItem> {
+        val trimmed = name.trim()
+        if (trimmed.isBlank() || itemId.isBlank()) {
+            return ApiResult.Error("BAD_REQUEST", "Enter a playlist name.")
+        }
+        return when (val result = requestJson(
+            "POST",
+            "/Playlists",
+            params = listOf("Name" to trimmed, "Ids" to itemId, "MediaType" to "Video")
+        )) {
+            is ApiResult.Error -> result
+            is ApiResult.Success -> {
+                val id = result.value.str("Id")
+                if (id.isBlank()) {
+                    ApiResult.Error("BAD_RESPONSE", "The Emby server did not return the new playlist.")
+                } else {
+                    val created = EmbyItem.fromJson(
+                        JSONObject()
+                            .put("Id", id)
+                            .put("Name", result.value.str("Name").ifBlank { trimmed })
+                            .put("Type", "Playlist")
+                    )
+                    if (created != null) ApiResult.Success(created)
+                    else ApiResult.Error("BAD_RESPONSE", "The Emby server returned an invalid playlist.")
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ Shorts source
 
     /**
