@@ -70,10 +70,15 @@ class OfflineStorageViewModel(private val container: AppContainer) : ViewModel()
     private val _state = MutableStateFlow(OfflineStorageUiState(autoDiscoveryEnabled = preferences.autoDiscoveryEnabled))
     val state: StateFlow<OfflineStorageUiState> = _state.asStateFlow()
 
-    init { refresh() }
-
-    /** Serializes mutating local-storage operations so concurrent snapshots never clobber busy/message. */
+    /**
+     * Serializes mutating local-storage operations so concurrent snapshots
+     * never clobber busy/message. Must be initialized before [init] calls
+     * [refresh], because viewModelScope uses Dispatchers.Main.immediate and
+     * starts the coroutine inline on the main thread.
+     */
     private val mutationMutex = Mutex()
+
+    init { refresh() }
 
     private fun accountKey(): String {
         val session = container.sessionStore.activeSession()
@@ -84,9 +89,21 @@ class OfflineStorageViewModel(private val container: AppContainer) : ViewModel()
 
     fun refresh() {
         viewModelScope.launch {
-            mutationMutex.withLock {
-                val snapshot = withContext(Dispatchers.IO) { buildSnapshot() }
-                _state.update { snapshot }
+            try {
+                mutationMutex.withLock {
+                    val snapshot = withContext(Dispatchers.IO) { buildSnapshot() }
+                    _state.update { snapshot }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        busy = false,
+                        message = e.message.orEmpty().ifBlank { "Could not refresh offline storage." }
+                    )
+                }
             }
         }
     }
@@ -249,10 +266,10 @@ class OfflineLibraryViewModel(private val container: AppContainer) : ViewModel()
     private val _state = MutableStateFlow(OfflineLibraryUiState())
     val state: StateFlow<OfflineLibraryUiState> = _state.asStateFlow()
 
-    init { refresh() }
-
     /** Serializes mutating local-storage operations so concurrent snapshots never clobber busy/message. */
     private val mutationMutex = Mutex()
+
+    init { refresh() }
 
     private fun accountKey(): String {
         val session = container.sessionStore.activeSession()

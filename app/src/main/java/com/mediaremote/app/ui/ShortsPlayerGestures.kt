@@ -66,6 +66,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Window-level brightness adjustment for the Shorts player. Uses the activity
@@ -93,6 +94,9 @@ internal class ShortsBrightnessController(private val activity: Activity?) {
         }
         return system.coerceIn(MIN_BRIGHTNESS, 1f)
     }
+
+    /** Current brightness fraction (0.01..1); shared with the general player's brightness gesture. */
+    fun fraction(): Float = currentFraction
 
     /** Apply a relative fraction delta (positive = brighter) and return the new fraction. */
     fun adjustBy(deltaFraction: Float): Float {
@@ -171,6 +175,19 @@ internal class ShortsVolumeController(context: Context) {
             }
         }
         return currentFraction()
+    }
+
+    /** Sets STREAM_MUSIC to a 0..1 fraction; shared with the general player's volume slider/gesture. */
+    fun setFraction(fraction: Float): Float {
+        val manager = audioManager ?: return 0f
+        return try {
+            val max = manager.getStreamMaxVolume(stream).coerceAtLeast(1)
+            val index = (fraction.coerceIn(0f, 1f) * max).roundToInt().coerceIn(0, max)
+            manager.setStreamVolume(stream, index, 0)
+            currentFraction()
+        } catch (_: Exception) {
+            currentFraction()
+        }
     }
 
     companion object {

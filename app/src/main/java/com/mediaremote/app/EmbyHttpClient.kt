@@ -212,7 +212,7 @@ class EmbyHttpClient(private val deviceName: String, private val deviceId: Strin
 
     companion object {
         const val CLIENT_NAME = "Emby External Launcher"
-        const val VERSION = "2.0.0"
+        const val VERSION = "2.0.1"
         private val ALLOWED_METHODS = setOf("GET", "POST", "DELETE", "PUT")
         private const val CONNECT_TIMEOUT_MS = 8_000
         private const val READ_TIMEOUT_MS = 20_000

@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -47,11 +49,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mediaremote.app.AppContainer
 import com.mediaremote.app.EmbyItem
 import com.mediaremote.app.EmbyLauncherApp
+import com.mediaremote.app.OfflineDirectoryUi
 import com.mediaremote.app.OfflineGroupUi
 import com.mediaremote.app.OfflineLibraryUiState
 import com.mediaremote.app.OfflineLibraryViewModel
@@ -64,6 +68,7 @@ import com.mediaremote.app.ui.design.EmbyGlassPillButton
 import com.mediaremote.app.ui.design.EmbySecondaryButton
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.theme.EmbyDesign
+import com.mediaremote.app.ui.theme.EmbyLauncherTheme
 import com.mediaremote.app.ui.theme.GlassLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -246,7 +251,6 @@ fun OfflineStorageSettingsSection(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var replaceUri by remember { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -258,6 +262,33 @@ fun OfflineStorageSettingsSection(
         replaceUri = null
     }
 
+    OfflineStorageSettingsContent(
+        state = state,
+        onAutoDiscoveryChange = viewModel::setAutoDiscovery,
+        onAddMediaFolder = { replaceUri = null; try { picker.launch(null) } catch (_: Exception) { } },
+        onChangeMediaFolder = { dir -> replaceUri = dir.treeUri; try { picker.launch(null) } catch (_: Exception) { } },
+        onRescan = viewModel::rescan,
+        onRemoveDirectory = { dir -> viewModel.removeDirectory(context, dir.treeUri) },
+        onOpenOfflineLibrary = onOpenOfflineLibrary
+    )
+}
+
+/** Stateless content so previews can render the production Offline Storage card. */
+@Composable
+internal fun OfflineStorageSettingsContent(
+    state: OfflineStorageUiState,
+    onAutoDiscoveryChange: (Boolean) -> Unit,
+    onAddMediaFolder: () -> Unit,
+    onChangeMediaFolder: (OfflineDirectoryUi) -> Unit,
+    onRescan: () -> Unit,
+    onRemoveDirectory: (OfflineDirectoryUi) -> Unit,
+    onOpenOfflineLibrary: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
     Text(
         "Offline Storage",
         style = MaterialTheme.typography.titleMedium,
@@ -281,19 +312,19 @@ fun OfflineStorageSettingsSection(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                Switch(checked = state.autoDiscoveryEnabled, onCheckedChange = { viewModel.setAutoDiscovery(it) })
+                Switch(checked = state.autoDiscoveryEnabled, onCheckedChange = onAutoDiscoveryChange)
             }
             Text(state.localServerLabel, style = MaterialTheme.typography.bodySmall, color = if (state.localServerMatches) EmbyDesign.colors.accentBright else EmbyDesign.colors.textSecondary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 EmbySecondaryButton(
                     text = "Add Media Folder",
-                    onClick = { replaceUri = null; try { picker.launch(null) } catch (_: Exception) { } },
+                    onClick = onAddMediaFolder,
                     modifier = Modifier.weight(1f),
                     icon = Icons.Rounded.FolderOpen
                 )
                 EmbySecondaryButton(
                     text = if (state.busy) "Working…" else "Rescan Folders",
-                    onClick = { viewModel.rescan() },
+                    onClick = onRescan,
                     enabled = !state.busy,
                     modifier = Modifier.weight(1f),
                     icon = Icons.Rounded.Refresh
@@ -312,8 +343,8 @@ fun OfflineStorageSettingsSection(
                             color = if (dir.accessible) EmbyDesign.colors.textMuted else EmbyDesign.colors.warning
                         )
                     }
-                    TextButton(onClick = { replaceUri = dir.treeUri; try { picker.launch(null) } catch (_: Exception) { } }) { Text("Change") }
-                    TextButton(onClick = { viewModel.removeDirectory(context, dir.treeUri) }) {
+                    TextButton(onClick = { onChangeMediaFolder(dir) }) { Text("Change") }
+                    TextButton(onClick = { onRemoveDirectory(dir) }) {
                         Icon(Icons.Rounded.Delete, contentDescription = "Remove folder", tint = EmbyDesign.colors.error, modifier = Modifier.size(18.dp))
                     }
                 }
@@ -334,6 +365,55 @@ fun OfflineStorageSettingsSection(
                 Text(state.message, style = MaterialTheme.typography.bodySmall, color = EmbyDesign.colors.accentBright)
             }
             EmbyGlassPillButton(text = "Open Offline Library", onClick = onOpenOfflineLibrary, modifier = Modifier.fillMaxWidth().height(42.dp), icon = Icons.Rounded.Storage)
+        }
+    }
+    }
+}
+
+@Preview(
+    name = "Settings - Offline Storage",
+    widthDp = 360,
+    heightDp = 700,
+    showBackground = true,
+    backgroundColor = 0xFF090C0F
+)
+@Composable
+private fun OfflineStorageSettingsPreview() {
+    EmbyLauncherTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(EmbyDesign.colors.background)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            OfflineStorageSettingsContent(
+                state = OfflineStorageUiState(
+                    loading = false,
+                    autoDiscoveryEnabled = true,
+                    localServerLabel = "Local Emby server: Home Emby at http://127.0.0.1:8096 (same server as your saved account)",
+                    localServerMatches = true,
+                    directories = listOf(
+                        OfflineDirectoryUi("content://media/home-videos", "Home Videos", true, 128, ""),
+                        OfflineDirectoryUi("content://media/movies", "Movies", true, 342, ""),
+                        OfflineDirectoryUi("content://media/removed", "Old Phone Media", false, 0, "Permission revoked")
+                    ),
+                    localFileCount = 470,
+                    matchedCount = 454,
+                    unmatchedCount = 16,
+                    cachedItemCount = 812,
+                    pendingPlaybackCount = 0,
+                    artworkCacheBytes = 48_234_496L,
+                    databaseBytes = 12_582_912L,
+                    message = "Folder added and indexed."
+                ),
+                onAutoDiscoveryChange = {},
+                onAddMediaFolder = {},
+                onChangeMediaFolder = {},
+                onRescan = {},
+                onRemoveDirectory = {},
+                onOpenOfflineLibrary = {}
+            )
         }
     }
 }

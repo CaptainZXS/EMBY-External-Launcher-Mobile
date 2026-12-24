@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -92,7 +91,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -101,12 +99,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -133,6 +129,7 @@ import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
 import com.mediaremote.app.ui.theme.GlassLevel
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.theme.EmbyDesign
+import com.mediaremote.app.ui.theme.EmbyLauncherTheme
 import com.mediaremote.app.ui.fieldColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -159,7 +156,6 @@ fun ShortsScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val playerView = remember {
         PlayerView(context).apply {
@@ -189,21 +185,6 @@ fun ShortsScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    // Immersive full-screen: hide system bars while the Shorts feed is active.
-    DisposableEffect(view) {
-        val window = view.context.findActivity()?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-        controller?.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller?.hide(WindowInsetsCompat.Type.systemBars())
-        onDispose {
-            try {
-                controller?.show(WindowInsetsCompat.Type.systemBars())
-            } catch (_: Exception) {
-            }
-        }
     }
 
     // Landscape video mode locks the device to landscape so the video fills
@@ -2543,6 +2524,222 @@ internal fun Context.findActivity(): Activity? {
         current = current.baseContext
     }
     return current as? Activity
+}
+
+private fun previewShortsState(
+    items: List<ShortsIndexEntry> = listOf(
+        previewShortsEntry("short-1", "Rooftop sunset timelapse"),
+        previewShortsEntry("short-2", "Coffee shop morning routine")
+    )
+): ShortsUiState = ShortsUiState(
+    loaded = true,
+    items = items,
+    landscapeItems = items,
+    detectedCount = items.size,
+    scanStatus = ShortsScanStatus.COMPLETE
+)
+
+@Preview(
+    name = "Shorts - scanning",
+    widthDp = 360,
+    heightDp = 780,
+    showBackground = true,
+    backgroundColor = 0xFF090C0F
+)
+@Composable
+private fun ShortsScanningPreview() {
+    EmbyLauncherTheme {
+        ShortsEmptyOrScanningState(
+            state = previewShortsState(items = emptyList()).copy(
+                loaded = true,
+                scanning = true,
+                scanStatus = ShortsScanStatus.SCANNING,
+                scanProgress = ShortsScanProgress(
+                    totalLibraries = 3,
+                    librariesCompleted = 1,
+                    currentLibraryName = "Home Videos",
+                    pagesScanned = 2,
+                    itemsProcessed = 42,
+                    shortsDetected = 8
+                )
+            ),
+            onRescan = {},
+            onOpenLibraries = {}
+        )
+    }
+}
+
+@Preview(
+    name = "Shorts - empty",
+    widthDp = 360,
+    heightDp = 780,
+    showBackground = true,
+    backgroundColor = 0xFF090C0F
+)
+@Composable
+private fun ShortsEmptyPreview() {
+    EmbyLauncherTheme {
+        ShortsEmptyOrScanningState(
+            state = previewShortsState(items = emptyList()),
+            onRescan = {},
+            onOpenLibraries = {}
+        )
+    }
+}
+
+@Preview(
+    name = "Shorts - error card",
+    widthDp = 360,
+    heightDp = 780,
+    showBackground = true,
+    backgroundColor = 0xFF000000
+)
+@Composable
+private fun ShortsErrorPreview() {
+    EmbyLauncherTheme {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            ShortsErrorCard(
+                message = "The media source could not be reached. Check your Emby connection and try again.",
+                onRetry = {},
+                onDetails = {}
+            )
+        }
+    }
+}
+
+@Preview(
+    name = "Shorts - end page",
+    widthDp = 360,
+    heightDp = 780,
+    showBackground = true,
+    backgroundColor = 0xFF090C0F
+)
+@Composable
+private fun ShortsEndPreview() {
+    EmbyLauncherTheme {
+        ShortsEndPage(
+            state = previewShortsState(),
+            onReplay = {},
+            onRescan = {}
+        )
+    }
+}
+
+@Preview(
+    name = "Shorts - playback controls",
+    widthDp = 360,
+    heightDp = 780,
+    showBackground = true,
+    backgroundColor = 0xFF101820
+)
+@Composable
+private fun ShortsPlaybackControlsPreview() {
+    EmbyLauncherTheme {
+        val state = previewShortsState()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF1B3B52), Color(0xFF0B131A), Color.Black)
+                    )
+                )
+        ) {
+            ShortsTopBar(
+                state = state,
+                currentIndex = 0,
+                showingEnd = false,
+                onRescan = {}
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = EmbyDesign.spacing.sm, bottom = 120.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ShortsActionButton(
+                    icon = Icons.Rounded.Pause,
+                    label = "Pause",
+                    onClick = {}
+                )
+                ShortsActionButton(
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                    label = "Mute",
+                    onClick = {}
+                )
+                ShortsActionButton(
+                    icon = Icons.Rounded.Info,
+                    label = "Details",
+                    onClick = {}
+                )
+                ShortsActionButton(
+                    icon = Icons.Rounded.VideoLibrary,
+                    label = "Libraries",
+                    onClick = {}
+                )
+            }
+        }
+    }
+}
+
+@Preview(
+    name = "Shorts - landscape top bar",
+    widthDp = 800,
+    heightDp = 420,
+    showBackground = true,
+    backgroundColor = 0xFF101820
+)
+@Composable
+private fun ShortsLandscapeTopBarPreview() {
+    EmbyLauncherTheme {
+        val state = previewShortsState()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF183548), Color(0xFF070B10))
+                    )
+                )
+        ) {
+            ShortsLandscapeTopBar(
+                state = state,
+                currentIndex = 0,
+                showingEnd = false,
+                cinemaMode = false,
+                sortMenuExpanded = false,
+                onToggleSortMenu = {},
+                onSelectOrder = {},
+                onRescan = {},
+                onToggleFullscreen = {},
+                onLock = {}
+            )
+        }
+    }
+}
+
+@Preview(
+    name = "Shorts - landscape end page",
+    widthDp = 800,
+    heightDp = 420,
+    showBackground = true,
+    backgroundColor = 0xFF090C0F
+)
+@Composable
+private fun ShortsLandscapeEndPreview() {
+    EmbyLauncherTheme {
+        ShortsLandscapeEndPage(
+            state = previewShortsState(),
+            onReplay = {},
+            onRescan = {}
+        )
+    }
 }
 
 private const val PROGRESS_UPDATE_MS = 250L

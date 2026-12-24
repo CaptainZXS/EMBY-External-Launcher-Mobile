@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -17,6 +18,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -25,7 +27,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
@@ -47,8 +48,23 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.ComposeView
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.mediaremote.app.ui.GeneralPlayerCallbacks
+import com.mediaremote.app.ui.GeneralPlayerControls
+import com.mediaremote.app.ui.GeneralPlayerUiState
+import com.mediaremote.app.ui.ShortsBrightnessController
+import com.mediaremote.app.ui.ShortsVolumeController
+import com.mediaremote.app.ui.rememberGeneralPlayerGestures
+import com.mediaremote.app.ui.theme.EmbyDesign
+import com.mediaremote.app.ui.theme.EmbyLauncherTheme
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -70,7 +86,11 @@ class PlayerActivity : Activity(), Player.Listener {
         const val EXTRA_LOCAL_URI = "localUri"
         const val EXTRA_START_POSITION_MS = "startPositionMs"
         private const val PROGRESS_INTERVAL_MS = 10_000L
-        private const val CONTROLS_HIDE_DELAY_MS = 3_500L
+        private const val CONTROLS_HIDE_DELAY_MS = 3_000L
+        private const val PLAYER_CORNER_RADIUS_DP = 16
+        const val CONTROLS_DOCK_DP = 112
+        private const val VOLUME_REPORT_INTERVAL_MS = 500L
+        private const val SEEK_REPORT_INTERVAL_MS = 750L
     }
 
     private data class EmbyMediaStream(
@@ -143,9 +163,9 @@ class PlayerActivity : Activity(), Player.Listener {
     private lateinit var player: ExoPlayer
 
     private lateinit var playerView: PlayerView
-    private lateinit var controlsRoot: View
-    private lateinit var topBar: View
-    private lateinit var bottomPanel: View
+    private lateinit var videoStage: View
+    private lateinit var playerContainer: View
+    private lateinit var playerControls: ComposeView
     private lateinit var subtitleContainer: View
     private lateinit var subtitleText: TextView
     private lateinit var subtitleImage: ImageView
@@ -153,28 +173,13 @@ class PlayerActivity : Activity(), Player.Listener {
     private lateinit var errorOverlay: View
     private lateinit var errorTitle: TextView
     private lateinit var errorText: TextView
-    private lateinit var playPauseBtn: ImageView
-    private lateinit var titleText: TextView
-    private lateinit var playerSubtitleText: TextView
-    private lateinit var seekBar: SeekBar
-    private lateinit var currentTimeText: TextView
-    private lateinit var durationText: TextView
-    private lateinit var chapterPrevBtn: ImageView
-    private lateinit var chapterNextBtn: ImageView
-    private lateinit var chapterText: TextView
-    private lateinit var muteBtn: ImageView
-    private lateinit var volumeSeekBar: SeekBar
-    private lateinit var prevBtn: ImageView
-    private lateinit var nextBtn: ImageView
-    private lateinit var fullscreenBtn: ImageView
-    private lateinit var speedBtn: TextView
-    private lateinit var displayModeBtn: ImageView
     private lateinit var errorRetryBtn: View
-    private lateinit var rotateBtn: View
-    private lateinit var rewindBtn: View
-    private lateinit var forwardBtn: View
-    private lateinit var audioBtn: View
-    private lateinit var subtitleBtn: View
+
+    /** Compose-observable state bridge; playback state remains owned by PlayerActivity/ExoPlayer. */
+    private val uiState: MutableState<GeneralPlayerUiState> = mutableStateOf(GeneralPlayerUiState())
+    private lateinit var brightnessController: ShortsBrightnessController
+    private lateinit var volumeController: ShortsVolumeController
+    private lateinit var controlCallbacks: GeneralPlayerCallbacks
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
@@ -194,17 +199,24 @@ class PlayerActivity : Activity(), Player.Listener {
     private var subtitleOffsetMs = 0L
     private var currentSpeed = 1f
     private var muted = false
-    private var lastNonZeroVolume = 1f
+    private var lastNonZeroVolume = 0.7f
+    private var gestureSensitivity = GeneralPlayerGestureRules.DEFAULT_SENSITIVITY
+    private var seekIncrementMs = GeneralPlayerGestureRules.DEFAULT_SEEK_INCREMENT_MS
     private var lastKnownPositionMs = 0L
     private var lastProgressReportAt = 0L
     private var lastReportedPositionMs = 0L
+    private var lastSeekReportAt = 0L
+    private var lastVolumeReportAt = 0L
     private var isPrepared = false
     private var isBuffering = false
     private var preferTranscode = false
     private var autoPlayNext = true
     private var isSeeking = false
     private var controlsVisible = true
-    private var isImmersive = true
+    private var isImmersive = false
+    private var isLocked = false
+    private var videoWidthPx: Int? = null
+    private var videoHeightPx: Int? = null
     private var originalRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     private var displayModeIndex = 0
     private var currentDialog: Dialog? = null
@@ -238,6 +250,9 @@ class PlayerActivity : Activity(), Player.Listener {
         val appPrefs = launcherApp?.container?.preferences
         preferTranscode = appPrefs?.preferTranscode ?: false
         autoPlayNext = appPrefs?.autoPlayNext ?: true
+        val nativePrefs = LauncherPreferences(applicationContext)
+        gestureSensitivity = nativePrefs.playerGestureSensitivity
+        seekIncrementMs = nativePrefs.playerSeekIncrementMs
         val loaded = embyStore.load()
         val savedProfile = try {
             launcherApp?.container?.sessionStore?.activeProfile()
@@ -274,11 +289,16 @@ class PlayerActivity : Activity(), Player.Listener {
             finish()
             return
         }
+        brightnessController = ShortsBrightnessController(this)
+        volumeController = ShortsVolumeController(applicationContext)
+        lastNonZeroVolume = volumeController.currentFraction().takeIf { it > 0.01f } ?: 0.7f
+        isImmersive = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         queueItemIds = parseQueueIds(intent.getStringExtra(EXTRA_QUEUE_IDS))
         setupPlayer()
         setupControls()
+        setupPlayerStage()
         setupInsets()
-        applyImmersive(true)
+        applyImmersive(isImmersive)
         if (localUriText.isNotBlank()) {
             loadLocalMedia(localUriText, itemId, itemTitleFallback.ifBlank { titleExtra })
         } else {
@@ -361,9 +381,9 @@ class PlayerActivity : Activity(), Player.Listener {
 
     private fun bindViews() {
         playerView = findViewById(R.id.playerView)
-        controlsRoot = findViewById(R.id.controlsRoot)
-        topBar = findViewById(R.id.topBar)
-        bottomPanel = findViewById(R.id.bottomPanel)
+        videoStage = findViewById(R.id.videoStage)
+        playerContainer = findViewById(R.id.playerContainer)
+        playerControls = findViewById(R.id.playerControls)
         subtitleContainer = findViewById(R.id.subtitleContainer)
         subtitleText = findViewById(R.id.subtitleText)
         subtitleImage = findViewById(R.id.subtitleImage)
@@ -371,28 +391,7 @@ class PlayerActivity : Activity(), Player.Listener {
         errorOverlay = findViewById(R.id.errorOverlay)
         errorTitle = findViewById(R.id.errorTitle)
         errorText = findViewById(R.id.errorText)
-        playPauseBtn = findViewById(R.id.playPauseBtn)
-        titleText = findViewById(R.id.titleText)
-        playerSubtitleText = findViewById(R.id.playerSubtitleText)
-        seekBar = findViewById(R.id.seekBar)
-        currentTimeText = findViewById(R.id.currentTimeText)
-        durationText = findViewById(R.id.durationText)
-        chapterPrevBtn = findViewById(R.id.chapterPrevBtn)
-        chapterNextBtn = findViewById(R.id.chapterNextBtn)
-        chapterText = findViewById(R.id.chapterText)
-        muteBtn = findViewById(R.id.muteBtn)
-        volumeSeekBar = findViewById(R.id.volumeSeekBar)
-        prevBtn = findViewById(R.id.prevBtn)
-        nextBtn = findViewById(R.id.nextBtn)
-        fullscreenBtn = findViewById(R.id.fullscreenBtn)
-        speedBtn = findViewById(R.id.speedBtn)
-        displayModeBtn = findViewById(R.id.displayModeBtn)
         errorRetryBtn = findViewById(R.id.errorRetryBtn)
-        rotateBtn = findViewById(R.id.rotateBtn)
-        rewindBtn = findViewById(R.id.rewindBtn)
-        forwardBtn = findViewById(R.id.forwardBtn)
-        audioBtn = findViewById(R.id.audioBtn)
-        subtitleBtn = findViewById(R.id.subtitleBtn)
     }
 
     private fun setupPlayer() {
@@ -400,15 +399,15 @@ class PlayerActivity : Activity(), Player.Listener {
         val headers = mapOf(
             "X-Emby-Token" to session.accessToken,
             "X-Emby-Client" to "EMBY External Launcher Android",
-            "X-Emby-Client-Version" to "2.0.0",
+            "X-Emby-Client-Version" to "2.0.1",
             "X-Emby-Device-Name" to deviceName(),
             "X-Emby-Device-Id" to authClient.deviceId,
             "Accept" to "*/*",
-            "User-Agent" to "EMBY External Launcher Android/2.0.0 (Media3)"
+            "User-Agent" to "EMBY External Launcher Android/2.0.1 (Media3)"
         )
         val httpFactory = DefaultHttpDataSource.Factory()
             .setDefaultRequestProperties(headers)
-            .setUserAgent("EMBY External Launcher Android/2.0.0 (Media3)")
+            .setUserAgent("EMBY External Launcher Android/2.0.1 (Media3)")
             .setConnectTimeoutMs(9_000)
             .setReadTimeoutMs(18_000)
             .setAllowCrossProtocolRedirects(false)
@@ -433,106 +432,92 @@ class PlayerActivity : Activity(), Player.Listener {
         playerView.setKeepContentOnPlayerReset(true)
         playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         try { playerView.getSubtitleView()?.visibility = View.GONE } catch (_: Exception) { }
+        // Volume is controlled through the real system media stream (slider + gesture).
         player.volume = 1f
-        volumeSeekBar.progress = 100
+    }
+
+    private fun setupPlayerStage() {
+        val start = EmbyDesign.colors.playerGradientStart.toArgb()
+        val end = EmbyDesign.colors.playerGradientEnd.toArgb()
+        val gradient = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(start, end))
+        gradient.cornerRadius = dp(PLAYER_CORNER_RADIUS_DP).toFloat()
+        playerContainer.background = gradient
+        playerContainer.outlineProvider = ViewOutlineProvider.BACKGROUND
+        updatePlayerStage()
+    }
+
+    private fun updatePlayerStage() {
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val full = isImmersive || landscape
+        val displayWidth = resources.displayMetrics.widthPixels
+        val displayHeight = resources.displayMetrics.heightPixels
+        val videoHeight = (displayWidth * 9f / 16f).toInt()
+        val dockHeight = dp(CONTROLS_DOCK_DP)
+        val params = playerContainer.layoutParams as FrameLayout.LayoutParams
+        params.width = ViewGroup.LayoutParams.MATCH_PARENT
+        val videoParams = videoStage.layoutParams as FrameLayout.LayoutParams
+        if (full) {
+            params.height = ViewGroup.LayoutParams.MATCH_PARENT
+            videoParams.height = ViewGroup.LayoutParams.MATCH_PARENT
+        } else {
+            params.height = (videoHeight + dockHeight).coerceIn(1, displayHeight)
+            videoParams.height = videoHeight.coerceIn(1, (params.height - dockHeight).coerceAtLeast(1))
+        }
+        playerContainer.layoutParams = params
+        videoStage.layoutParams = videoParams
+        (playerContainer.background as? GradientDrawable)?.cornerRadius =
+            if (full) 0f else dp(PLAYER_CORNER_RADIUS_DP).toFloat()
+        playerContainer.clipToOutline = !full
+        playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
     }
 
     private fun setupControls() {
+        controlCallbacks = GeneralPlayerCallbacks(
+            onTogglePlayPause = { userAction { togglePlayPause() } },
+            onSeekTo = { target -> userAction { seekToPosition(target) } },
+            onToggleMute = { userAction { toggleMute() } },
+            onVolumeChange = { fraction -> userAction { setVolumeFraction(fraction) } },
+            onPreviousVideo = { userAction { playAdjacent(-1) } },
+            onNextVideo = { userAction { playAdjacent(1) } },
+            onPreviousChapter = { userAction { seekChapter(-1) } },
+            onNextChapter = { userAction { seekChapter(1) } },
+            onSettings = { userAction { showPlaybackSettingsDialog() } },
+            onSubtitles = { userAction { showSubtitleDialog() } },
+            onFullscreen = { userAction { toggleFullscreen() } },
+            onLock = { toggleLock() },
+            onToggleControls = { toggleControls() }
+        )
         errorRetryBtn.setOnClickListener { retryPlayback() }
-        playPauseBtn.setOnClickListener { togglePlayPause() }
-        findViewById<View>(R.id.playPauseWrap).setOnClickListener { togglePlayPause() }
-        rewindBtn.setOnClickListener { userAction { seekBy(-10_000L) } }
-        forwardBtn.setOnClickListener { userAction { seekBy(10_000L) } }
-        prevBtn.setOnClickListener { userAction { playAdjacent(-1) } }
-        nextBtn.setOnClickListener { userAction { playAdjacent(1) } }
-        rotateBtn.setOnClickListener { userAction { toggleRotation() } }
-        fullscreenBtn.setOnClickListener { userAction { toggleFullscreen() } }
-        chapterPrevBtn.setOnClickListener { userAction { seekChapter(-1) } }
-        chapterNextBtn.setOnClickListener { userAction { seekChapter(1) } }
-        muteBtn.setOnClickListener { userAction { toggleMute() } }
-        audioBtn.setOnClickListener { userAction { showAudioTracksDialog() } }
-        subtitleBtn.setOnClickListener { userAction { showSubtitleDialog() } }
-        speedBtn.setOnClickListener { userAction { showSpeedDialog() } }
-        displayModeBtn.setOnClickListener { userAction { cycleDisplayMode() } }
-        playerView.setOnClickListener { toggleControls() }
-        controlsRoot.setOnClickListener { toggleControls() }
-
-        volumeSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                val volume = progress.coerceIn(0, 100) / 100f
-                muted = volume <= 0f
-                if (!muted) lastNonZeroVolume = volume
-                player.volume = if (muted) 0f else volume
-                updateVolumeIcon()
-                scheduleHideControls()
+        playerControls.setContent {
+            EmbyLauncherTheme {
+                GeneralPlayerControlsHost(
+                    uiState = uiState,
+                    callbacks = controlCallbacks,
+                    brightnessController = brightnessController,
+                    volumeController = volumeController
+                )
             }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                mainHandler.removeCallbacks(hideControlsRunnable)
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                reportProgress("VolumeChange", player.isPlaying.not())
-                scheduleHideControls()
-            }
-        })
-
-        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser || !isSeeking) return
-                val duration = player.duration
-                if (duration > 0) {
-                    currentTimeText.text = formatTime((duration * progress / 1000L).coerceAtLeast(0))
-                }
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                isSeeking = true
-                mainHandler.removeCallbacks(hideControlsRunnable)
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                val duration = player.duration
-                if (duration > 0) {
-                    val target = (duration * (seekBar?.progress ?: 0) / 1000L).coerceAtLeast(0)
-                    player.seekTo(target)
-                    lastKnownPositionMs = target
-                    subtitleTransitions.clear()
-                    updateSubtitleOverlay()
-                    reportProgress("Seek", player.isPlaying.not())
-                }
-                isSeeking = false
-                scheduleHideControls()
-            }
-        })
-        updateVolumeIcon()
-        updatePlayPauseIcon()
-        updateAdjacentButtons()
-        updateChapterUi()
+        }
     }
 
     private fun setupInsets() {
         val root = findViewById<View>(R.id.playerRoot)
         root.setOnApplyWindowInsetsListener { _, insets ->
-            val top: Int
             val bottom: Int
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val bars = insets.getInsets(WindowInsets.Type.systemBars())
-                top = bars.top
-                bottom = bars.bottom
+                bottom = insets.getInsets(WindowInsets.Type.systemBars()).bottom
             } else {
-                @Suppress("DEPRECATION")
-                top = insets.systemWindowInsetTop
                 @Suppress("DEPRECATION")
                 bottom = insets.systemWindowInsetBottom
             }
-            topBar.setPadding(dp(14), dp(10) + top, dp(14), dp(8))
-            val params = bottomPanel.layoutParams as FrameLayout.LayoutParams
-            params.bottomMargin = dp(10) + bottom
-            bottomPanel.layoutParams = params
+            val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val separateDock = !landscape && !isImmersive
+            val controlHeight = if (controlsVisible && !isLocked && uiState.value.hasNavigationActions) 156 else 108
             val subParams = subtitleContainer.layoutParams as FrameLayout.LayoutParams
-            subParams.bottomMargin = dp(if (controlsVisible) 112 else 34) + bottom
+            subParams.bottomMargin = if (separateDock) dp(24) else {
+                dp(if (controlsVisible && !isLocked) controlHeight else 34) +
+                    if (isImmersive) 0 else bottom
+            }
             subtitleContainer.layoutParams = subParams
             insets
         }
@@ -612,8 +597,8 @@ class PlayerActivity : Activity(), Player.Listener {
         updateSubtitleOverlay()
         selectedAudioStreamIndex = source.defaultAudioIndex
         selectedSubtitleStreamIndex = source.defaultSubtitleIndex
-        titleText.text = details.name
-        playerSubtitleText.text = subtitleLine(details)
+        videoWidthPx = source.streams.firstOrNull { it.type.equals("Video", ignoreCase = true) }?.width
+        videoHeightPx = source.streams.firstOrNull { it.type.equals("Video", ignoreCase = true) }?.height
 
         val subtitleConfigs = buildSubtitleConfigurations(details, source)
         val mediaItemBuilder = MediaItem.Builder()
@@ -641,8 +626,7 @@ class PlayerActivity : Activity(), Player.Listener {
         isPrepared = true
         lastProgressReportAt = System.currentTimeMillis()
         reportPlaybackStart(resumeMs, paused = false)
-        updateChapterUi()
-        updateAdjacentButtons()
+        syncUiState()
         showControls()
     }
 
@@ -834,7 +818,7 @@ class PlayerActivity : Activity(), Player.Listener {
             connection.setRequestProperty("X-Emby-Token", session.accessToken)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Accept-Encoding", "identity")
-            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.0 (Media3)")
+            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.1 (Media3)")
             if (method == "POST") {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -873,7 +857,7 @@ class PlayerActivity : Activity(), Player.Listener {
             connection.setRequestProperty("X-Emby-Token", session.accessToken)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.0 (Media3)")
+            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.1 (Media3)")
             val bytes = body.toString().toByteArray(Charsets.UTF_8)
             connection.setFixedLengthStreamingMode(bytes.size)
             connection.outputStream.use { it.write(bytes) }
@@ -989,7 +973,7 @@ class PlayerActivity : Activity(), Player.Listener {
             .put("PositionTicks", (positionMs.coerceAtLeast(0L)) * 10_000L)
             .put("IsPaused", paused)
             .put("IsMuted", muted)
-            .put("VolumeLevel", ((if (muted) 0f else player.volume) * 100).toInt().coerceIn(0, 100))
+            .put("VolumeLevel", GeneralPlayerGestureRules.volumePercent(effectiveVolume()))
             .put("PlayMethod", playbackInfo.playMethod)
         selectedAudioStreamIndex?.let { payload.put("AudioStreamIndex", it) }
         selectedSubtitleStreamIndex?.let { payload.put("SubtitleStreamIndex", it) }
@@ -1074,8 +1058,23 @@ class PlayerActivity : Activity(), Player.Listener {
     }
 
     override fun onTracksChanged(tracks: Tracks) {
-        // Track lists are built on demand from player.currentTracks, so no
-        // cached state is required; update progress metadata mapping here.
+        // 4K badge is driven only by the real selected/available video format.
+        var width: Int? = null
+        var height: Int? = null
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO || !group.isSupported) continue
+            val format = group.getTrackFormat(0)
+            if (format.width > 0 && format.height > 0) {
+                width = format.width
+                height = format.height
+                if (group.isSelected) break
+            }
+        }
+        if (width != null && height != null) {
+            videoWidthPx = width
+            videoHeightPx = height
+        }
+        syncUiState()
     }
 
     override fun onCues(cueGroup: CueGroup) {
@@ -1152,9 +1151,36 @@ class PlayerActivity : Activity(), Player.Listener {
     // ------------------------------------------------------------------ controls
 
     private fun userAction(action: () -> Unit) {
+        if (isLocked) return
         showControls()
         action()
         scheduleHideControls()
+    }
+
+    private fun effectiveVolume(): Float {
+        return if (muted) 0f else volumeController.currentFraction()
+    }
+
+    private fun setVolumeFraction(fraction: Float) {
+        val applied = volumeController.setFraction(fraction)
+        muted = applied <= 0.001f
+        if (!muted) lastNonZeroVolume = applied
+        syncUiState()
+        val now = System.currentTimeMillis()
+        if (now - lastVolumeReportAt >= VOLUME_REPORT_INTERVAL_MS) {
+            lastVolumeReportAt = now
+            reportProgress("VolumeChange", !player.isPlaying)
+        }
+        scheduleHideControls()
+    }
+
+    private fun toggleMute() {
+        if (muted || effectiveVolume() <= 0.001f) {
+            setVolumeFraction(lastNonZeroVolume.coerceIn(0.05f, 1f))
+        } else {
+            lastNonZeroVolume = effectiveVolume()
+            setVolumeFraction(0f)
+        }
     }
 
     private fun togglePlayPause() {
@@ -1168,51 +1194,31 @@ class PlayerActivity : Activity(), Player.Listener {
             if (player.playbackState == Player.STATE_IDLE) player.prepare()
             player.play()
         }
-        updatePlayPauseIcon()
+        syncUiState()
         scheduleHideControls()
     }
 
-    private fun updatePlayPauseIcon() {
-        val showPause = player.playWhenReady && player.playbackState != Player.STATE_ENDED
-        playPauseBtn.setImageResource(if (showPause) R.drawable.ic_pause else R.drawable.ic_play)
-    }
+    private fun updatePlayPauseIcon() = syncUiState()
 
-    private fun seekBy(deltaMs: Long) {
+    private fun seekToPosition(targetMs: Long) {
         val duration = player.duration
-        val max = if (duration > 0) duration else Long.MAX_VALUE
-        val target = (player.currentPosition + deltaMs).coerceIn(0L, max)
+        val target = if (duration > 0L) targetMs.coerceIn(0L, duration) else targetMs.coerceAtLeast(0L)
         player.seekTo(target)
         lastKnownPositionMs = target
         subtitleTransitions.clear()
         updateSubtitleOverlay()
         updateProgressUi()
-        reportProgress("Seek", !player.isPlaying)
-    }
-
-    private fun toggleMute() {
-        muted = !muted
-        if (muted) {
-            lastNonZeroVolume = player.volume.coerceAtLeast(0.05f)
-            player.volume = 0f
-            volumeSeekBar.progress = 0
-        } else {
-            player.volume = lastNonZeroVolume.coerceIn(0.05f, 1f)
-            volumeSeekBar.progress = (player.volume * 100).toInt().coerceIn(1, 100)
+        val now = System.currentTimeMillis()
+        if (now - lastSeekReportAt >= SEEK_REPORT_INTERVAL_MS) {
+            lastSeekReportAt = now
+            reportProgress("Seek", !player.isPlaying)
         }
-        updateVolumeIcon()
-        reportProgress("VolumeChange", !player.isPlaying)
-    }
-
-    private fun updateVolumeIcon() {
-        muteBtn.setImageResource(if (muted || player.volume <= 0.001f) R.drawable.ic_mute else R.drawable.ic_volume)
     }
 
     private fun updateChapterUi() {
         if (chapters.isEmpty()) {
-            chapterText.text = "No chapters"
-            chapterPrevBtn.alpha = 0.35f
-            chapterNextBtn.alpha = 0.35f
             currentChapterIndex = -1
+            syncUiState()
             return
         }
         val ticks = player.currentPosition.coerceAtLeast(0L) * 10_000L
@@ -1221,10 +1227,7 @@ class PlayerActivity : Activity(), Player.Listener {
             if (chapters[i].startTicks <= ticks) index = i else break
         }
         currentChapterIndex = index
-        val chapter = chapters.getOrNull(index)
-        chapterText.text = chapter?.name?.ifBlank { "Chapter ${index + 1}" } ?: "Chapter ${index + 1}"
-        chapterPrevBtn.alpha = if (index > 0) 1f else 0.35f
-        chapterNextBtn.alpha = if (index + 1 < chapters.size) 1f else 0.35f
+        syncUiState()
     }
 
     private fun seekChapter(direction: Int) {
@@ -1232,31 +1235,17 @@ class PlayerActivity : Activity(), Player.Listener {
         updateChapterUi()
         val targetIndex = (currentChapterIndex + direction).coerceIn(0, chapters.size - 1)
         if (targetIndex == currentChapterIndex) return
-        val targetMs = (chapters[targetIndex].startTicks / 10_000L).coerceAtLeast(0L)
-        player.seekTo(targetMs)
-        lastKnownPositionMs = targetMs
-        subtitleTransitions.clear()
-        updateSubtitleOverlay()
+        seekToPosition((chapters[targetIndex].startTicks / 10_000L).coerceAtLeast(0L))
         updateChapterUi()
-        reportProgress("Seek", !player.isPlaying)
     }
 
     private fun updateProgressUi() {
-        val position = if (isSeeking) lastKnownPositionMs else player.currentPosition.coerceAtLeast(0L)
-        val duration = player.duration
         if (!isSeeking) {
-            if (duration > 0) {
-                val progress = ((position.coerceIn(0L, duration) * 1000L) / duration).toInt()
-                seekBar.progress = progress.coerceIn(0, 1000)
-            } else {
-                seekBar.progress = 0
-            }
-            currentTimeText.text = formatTime(position)
-            durationText.text = if (duration > 0) formatTime(duration) else "--:--"
+            syncUiState()
         }
         updateChapterUi()
-        updateAdjacentButtons()
         updateSubtitleOverlay()
+        val position = player.currentPosition.coerceAtLeast(0L)
         if (player.isPlaying && !isSeeking) {
             lastKnownPositionMs = position
             if (System.currentTimeMillis() - lastProgressReportAt >= PROGRESS_INTERVAL_MS &&
@@ -1266,11 +1255,43 @@ class PlayerActivity : Activity(), Player.Listener {
         }
     }
 
-    private fun updateAdjacentButtons() {
-        val hasPrev = hasAdjacent(-1)
-        val hasNext = hasAdjacent(1)
-        prevBtn.alpha = if (hasPrev) 1f else 0.35f
-        nextBtn.alpha = if (hasNext) 1f else 0.35f
+    private fun updateAdjacentButtons() = syncUiState()
+
+    /** Single source of truth for Compose-rendered player controls. */
+    private fun syncUiState() {
+        if (!::player.isInitialized) return
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val duration = player.duration.coerceAtLeast(0L)
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val is4K = GeneralPlayerGestureRules.is4KVideo(videoWidthPx, videoHeightPx) ||
+            currentSource?.streams?.any {
+                it.type.equals("Video", ignoreCase = true) &&
+                    GeneralPlayerGestureRules.is4KVideo(it.width, it.height)
+            } == true
+        val subtitleEnabled = try {
+            player.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+        } catch (_: Exception) { false }
+        uiState.value = GeneralPlayerUiState(
+            isPlaying = player.isPlaying,
+            isBuffering = isBuffering,
+            positionMs = position,
+            durationMs = duration,
+            volume = volumeController.currentFraction(),
+            isMuted = muted,
+            is4K = is4K,
+            hasPreviousVideo = hasAdjacent(-1),
+            hasNextVideo = hasAdjacent(1),
+            hasPreviousChapter = currentChapterIndex > 0,
+            hasNextChapter = chapters.isNotEmpty() && currentChapterIndex in chapters.indices &&
+                currentChapterIndex + 1 < chapters.size,
+            controlsVisible = controlsVisible && errorOverlay.visibility != View.VISIBLE,
+            isImmersive = isImmersive,
+            isLocked = isLocked,
+            isPortrait = portrait,
+            subtitleEnabled = subtitleEnabled,
+            gestureSensitivity = gestureSensitivity,
+            seekIncrementMs = seekIncrementMs
+        )
     }
 
     private fun hasAdjacent(direction: Int): Boolean {
@@ -1313,23 +1334,51 @@ class PlayerActivity : Activity(), Player.Listener {
             ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         }
         val nowLandscape = requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        applyImmersive(nowLandscape && isImmersive)
+        isImmersive = nowLandscape
+        isLocked = false
+        applyImmersive(isImmersive)
+        updatePlayerStage()
+        setupInsets()
         showControls()
         Toast.makeText(this, if (nowLandscape) "Landscape" else "Portrait", Toast.LENGTH_SHORT).show()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        updatePlayerStage()
         setupInsets()
         playerView.requestLayout()
         showControls()
+        applyImmersive(isImmersive)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyImmersive(isImmersive)
     }
 
     private fun toggleFullscreen() {
         isImmersive = !isImmersive
+        if (!isImmersive) isLocked = false
         applyImmersive(isImmersive)
-        fullscreenBtn.setImageResource(R.drawable.ic_fullscreen)
-        Toast.makeText(this, if (isImmersive) "Fullscreen" else "Controls visible with system bars", Toast.LENGTH_SHORT).show()
+        updatePlayerStage()
+        setupInsets()
+        showControls()
+        Toast.makeText(this, if (isImmersive) "Immersive fullscreen" else "Standard view", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleLock() {
+        isLocked = !isLocked
+        if (isLocked) {
+            mainHandler.removeCallbacks(hideControlsRunnable)
+            controlsVisible = false
+            applyImmersive(true)
+        } else {
+            applyImmersive(isImmersive)
+            showControls()
+        }
+        setupInsets()
+        syncUiState()
     }
 
     private fun applyImmersive(enabled: Boolean) {
@@ -1371,45 +1420,30 @@ class PlayerActivity : Activity(), Player.Listener {
     }
 
     private fun showControls() {
+        if (isLocked) return
         controlsVisible = true
-        controlsRoot.visibility = View.VISIBLE
-        controlsRoot.animate().alpha(1f).setDuration(160).start()
-        controlsRoot.isClickable = true
-        val params = subtitleContainer.layoutParams as? FrameLayout.LayoutParams
-        if (params != null) {
-            params.bottomMargin = dp(112)
-            subtitleContainer.layoutParams = params
-        }
+        setupInsets()
+        syncUiState()
         scheduleHideControls()
     }
 
     private fun hideControls() {
-        if (errorOverlay.visibility == View.VISIBLE || isSeeking) return
+        if (errorOverlay.visibility == View.VISIBLE || isSeeking || isLocked) return
         controlsVisible = false
-        controlsRoot.animate().alpha(0f).setDuration(200).withEndAction {
-            if (!controlsVisible) {
-                controlsRoot.visibility = View.INVISIBLE
-                controlsRoot.isClickable = false
-            }
-        }.start()
-        val params = subtitleContainer.layoutParams as? FrameLayout.LayoutParams
-        if (params != null) {
-            params.bottomMargin = dp(34)
-            subtitleContainer.layoutParams = params
-        }
+        setupInsets()
+        syncUiState()
     }
 
     private fun toggleControls() {
-        if (controlsVisible) {
-            if (player.isPlaying) hideControls() else showControls()
-        } else {
-            showControls()
-        }
+        if (isLocked) return
+        if (controlsVisible && player.isPlaying) hideControls() else showControls()
     }
 
     private fun scheduleHideControls() {
         mainHandler.removeCallbacks(hideControlsRunnable)
-        if (player.isPlaying && controlsVisible && errorOverlay.visibility != View.VISIBLE) {
+        if (player.isPlaying && controlsVisible && !isLocked &&
+            !isSeeking && !isBuffering && errorOverlay.visibility != View.VISIBLE
+        ) {
             mainHandler.postDelayed(hideControlsRunnable, CONTROLS_HIDE_DELAY_MS)
         }
     }
@@ -1423,10 +1457,9 @@ class PlayerActivity : Activity(), Player.Listener {
         errorTitle.text = "Playback interrupted"
         errorText.text = message
         errorRetryBtn.visibility = if (retryable) View.VISIBLE else View.GONE
-        controlsRoot.animate().alpha(1f).setDuration(150).start()
-        controlsRoot.visibility = View.VISIBLE
         controlsVisible = true
-        controlsRoot.isClickable = true
+        mainHandler.removeCallbacks(hideControlsRunnable)
+        syncUiState()
     }
 
     private fun hideError() {
@@ -1589,13 +1622,58 @@ class PlayerActivity : Activity(), Player.Listener {
         return "$sign${subtitleOffsetMs}ms"
     }
 
+    private fun showPlaybackSettingsDialog() {
+        val entries = listOf(
+            "Audio tracks",
+            "Subtitles and sync",
+            "Playback speed (${formatSpeed(currentSpeed)})",
+            "Aspect ratio",
+            "Orientation",
+            "Gesture sensitivity (${GeneralPlayerGestureRules.normalizeSensitivity(gestureSensitivity)}x)",
+            "Seek step (${seekIncrementMs / 1000}s)"
+        ).map { Pair(it, false) }
+        showGlassOptionsDialog("Playback settings", entries) { selected ->
+            when (selected) {
+                0 -> showAudioTracksDialog()
+                1 -> showSubtitleDialog()
+                2 -> showSpeedDialog()
+                3 -> cycleDisplayMode()
+                4 -> toggleRotation()
+                5 -> showGestureSensitivityDialog()
+                6 -> showSeekIncrementDialog()
+            }
+        }
+    }
+
+    private fun showGestureSensitivityDialog() {
+        val values = listOf(0.7f, 1.0f, 1.4f, 1.8f)
+        val entries = values.map { value ->
+            val label = "${GeneralPlayerGestureRules.normalizeSensitivity(value)}x"
+            Pair(label, kotlin.math.abs(value - gestureSensitivity) < 0.05f)
+        }
+        showGlassOptionsDialog("Gesture sensitivity", entries) { selected ->
+            gestureSensitivity = GeneralPlayerGestureRules.normalizeSensitivity(values[selected])
+            LauncherPreferences(applicationContext).playerGestureSensitivity = gestureSensitivity
+            syncUiState()
+        }
+    }
+
+    private fun showSeekIncrementDialog() {
+        val values = listOf(5_000L, 10_000L, 15_000L, 30_000L)
+        val entries = values.map { Pair("${it / 1000}s", it == seekIncrementMs) }
+        showGlassOptionsDialog("Seek step", entries) { selected ->
+            seekIncrementMs = GeneralPlayerGestureRules.normalizeSeekIncrement(values[selected])
+            LauncherPreferences(applicationContext).playerSeekIncrementMs = seekIncrementMs
+            syncUiState()
+        }
+    }
+
     private fun showSpeedDialog() {
         val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
         val entries = speeds.map { Pair(formatSpeed(it), kotlin.math.abs(it - currentSpeed) < 0.01f) }
         showGlassOptionsDialog("Playback speed", entries) { index ->
             currentSpeed = speeds[index]
             player.setPlaybackSpeed(currentSpeed)
-            speedBtn.text = formatSpeed(currentSpeed)
             scheduleHideControls()
         }
     }
@@ -1789,15 +1867,6 @@ class PlayerActivity : Activity(), Player.Listener {
         return parts.joinToString(" · ")
     }
 
-    private fun formatTime(ms: Long): String {
-        val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
-        val hours = totalSeconds / 3600L
-        val minutes = (totalSeconds % 3600L) / 60L
-        val seconds = totalSeconds % 60L
-        return if (hours > 0) String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
-        else String.format(Locale.US, "%02d:%02d", minutes, seconds)
-    }
-
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private fun readLimited(input: InputStream, limit: Int): String {
@@ -1830,7 +1899,7 @@ class PlayerActivity : Activity(), Player.Listener {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && isImmersive) applyImmersive(true)
+        if (hasFocus) applyImmersive(isImmersive)
     }
 
     override fun onStop() {
@@ -1846,6 +1915,10 @@ class PlayerActivity : Activity(), Player.Listener {
     }
 
     override fun onBackPressed() {
+        if (isLocked) {
+            toggleLock()
+            return
+        }
         finish()
     }
 
@@ -1869,8 +1942,31 @@ class PlayerActivity : Activity(), Player.Listener {
             try { player.release() } catch (_: Exception) { }
         }
         try { currentDialog?.dismiss() } catch (_: Exception) { }
+        if (::brightnessController.isInitialized) brightnessController.restore()
         ioExecutor.shutdownNow()
         reportExecutor.shutdown()
         super.onDestroy()
     }
+}
+
+/** Hosts the Compose control overlay and portrait gesture detector for PlayerActivity. */
+@Composable
+private fun GeneralPlayerControlsHost(
+    uiState: MutableState<GeneralPlayerUiState>,
+    callbacks: GeneralPlayerCallbacks,
+    brightnessController: ShortsBrightnessController,
+    volumeController: ShortsVolumeController
+) {
+    val state by uiState
+    val gestureDisplay = rememberGeneralPlayerGestures(
+        state = { uiState.value },
+        callbacks = { callbacks },
+        brightness = brightnessController,
+        volume = volumeController
+    )
+    GeneralPlayerControls(
+        state = state,
+        callbacks = callbacks,
+        gestureDisplay = gestureDisplay
+    )
 }

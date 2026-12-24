@@ -3,7 +3,9 @@ package com.mediaremote.app
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
+import android.view.ViewTreeObserver
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -63,6 +65,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,12 +73,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -104,6 +111,7 @@ import com.mediaremote.app.ui.SearchScreen
 import com.mediaremote.app.ui.SettingsScreen
 import com.mediaremote.app.ui.ShortsScreen
 import com.mediaremote.app.ui.appViewModel
+import com.mediaremote.app.ui.findActivity
 import com.mediaremote.app.ui.design.EmbyFloatingNavBar
 import com.mediaremote.app.ui.design.EmbyGlassPillButton
 import com.mediaremote.app.ui.design.EmbyIconButton
@@ -129,6 +137,12 @@ class LauncherActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = AndroidColor.TRANSPARENT
         window.navigationBarColor = AndroidColor.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Keep the edge-to-edge content clean instead of drawing an
+            // enforced system contrast scrim over the launcher/player.
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = false
         setContent {
             EmbyLauncherTheme {
@@ -610,6 +624,74 @@ private fun navSlotIcon(
     else -> Icons.Rounded.Home
 }
 
+/**
+ * Owns system-bar immersive state for the whole player-route lifetime.
+ *
+ * Player routes are rendered inside the launcher activity rather than a
+ * separate Activity, so hiding the bars once from the player's first
+ * composition is not enough: orientation/config changes, returning from a
+ * dialog or the background, and window focus changes can all bring the system
+ * navigation bar back. Re-apply on every resume/focus/config change and keep
+ * it centralized so switching between Shorts and Horizontal never flashes the
+ * bars, while leaving either route restores them exactly once.
+ */
+@Composable
+private fun PlayerImmersiveSystemBarsEffect(immersive: Boolean) {
+    val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val configuration = LocalConfiguration.current
+    val latestImmersive by rememberUpdatedState(immersive)
+    val window = remember(view) { view.context.findActivity()?.window }
+    val controller = remember(window) {
+        window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+    }
+
+    DisposableEffect(view, lifecycleOwner, window, controller) {
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && controller != null) {
+                applyImmersiveSystemBars(controller, latestImmersive)
+            }
+        }
+        val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus && controller != null) {
+                applyImmersiveSystemBars(controller, latestImmersive)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            if (view.viewTreeObserver.isAlive) {
+                view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+            }
+            if (controller != null) {
+                applyImmersiveSystemBars(controller, false)
+            }
+        }
+    }
+
+    LaunchedEffect(immersive, configuration, controller) {
+        if (controller != null) {
+            applyImmersiveSystemBars(controller, immersive)
+        }
+    }
+}
+
+private fun applyImmersiveSystemBars(
+    controller: WindowInsetsControllerCompat,
+    immersive: Boolean
+) {
+    if (immersive) {
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+        controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+}
+
 @Composable
 private fun LauncherScaffold(
     session: SessionState.Active,
@@ -637,6 +719,7 @@ private fun LauncherScaffold(
     // immersive: no top bar, no floating bottom navigation and no reserved
     // bottom-navigation space while any player is active.
     val isPlayerRoute = currentRoute == Routes.SHORTS || currentRoute == Routes.HORIZONTAL
+    PlayerImmersiveSystemBarsEffect(isPlayerRoute)
     val currentLibraryViewId = if (currentRoute == Routes.LIBRARY_PATTERN) {
         backStackEntry?.arguments?.getString("viewId")
     } else null

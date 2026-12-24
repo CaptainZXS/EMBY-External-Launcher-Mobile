@@ -8,12 +8,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -51,12 +54,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mediaremote.app.EmbyItem
 import com.mediaremote.app.NavCustomizationRules
 import com.mediaremote.app.NavDestinationKind
 import com.mediaremote.app.NavDestinationPreference
+import com.mediaremote.app.NavigationUiState
 import com.mediaremote.app.NavigationViewModel
 import com.mediaremote.app.R
 import com.mediaremote.app.ui.design.EmbyChip
@@ -66,6 +71,7 @@ import com.mediaremote.app.ui.design.EmbySecondaryButton
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.design.MatteCard
 import com.mediaremote.app.ui.theme.EmbyDesign
+import com.mediaremote.app.ui.theme.EmbyLauncherTheme
 import com.mediaremote.app.ui.theme.GlassLevel
 import kotlinx.coroutines.delay
 
@@ -103,8 +109,6 @@ fun NavigationBarSettingsContent(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val density = LocalDensity.current
-    val rowHeightPx = with(density) { 66.dp.toPx() }
 
     LaunchedEffect(state.message) {
         if (state.message.isNotBlank()) {
@@ -112,6 +116,33 @@ fun NavigationBarSettingsContent(
             viewModel.clearMessage()
         }
     }
+
+    NavigationBarSettingsContent(
+        state = state,
+        onEnabledChange = { id, enabled -> viewModel.setEnabled(id, enabled) },
+        onRemoveShortcut = { id -> viewModel.removeShortcut(id) },
+        onMove = { from, to -> viewModel.move(from, to) },
+        onAddLibrary = { view -> viewModel.addLibraryShortcut(view) },
+        onRetryLibraries = { viewModel.retryLibraries() },
+        onRestoreDefaults = { viewModel.restoreDefaults() },
+        modifier = modifier
+    )
+}
+
+/** Stateless content so previews can render production UI with fake navigation state. */
+@Composable
+internal fun NavigationBarSettingsContent(
+    state: NavigationUiState,
+    onEnabledChange: (String, Boolean) -> Unit,
+    onRemoveShortcut: (String) -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onAddLibrary: (EmbyItem) -> Unit,
+    onRetryLibraries: () -> Unit,
+    onRestoreDefaults: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val rowHeightPx = with(density) { 66.dp.toPx() }
 
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragAccumulator by remember { mutableStateOf(0f) }
@@ -172,8 +203,8 @@ fun NavigationBarSettingsContent(
                         canEnable = NavCustomizationRules.canEnable(state.entries, entry.id),
                         locked = NavCustomizationRules.isLocked(state.entries, entry.id),
                         dragging = draggingId == entry.id,
-                        onEnabledChange = { enabled -> viewModel.setEnabled(entry.id, enabled) },
-                        onRemove = { viewModel.removeShortcut(entry.id) },
+                        onEnabledChange = { enabled -> onEnabledChange(entry.id, enabled) },
+                        onRemove = { onRemoveShortcut(entry.id) },
                         dragHandleModifier = Modifier
                             .pointerInput(entry.id, state.entries.map { it.id }) {
                                 detectDragGesturesAfterLongPress(
@@ -189,10 +220,10 @@ fun NavigationBarSettingsContent(
                                         if (currentIndex < 0) return@detectDragGesturesAfterLongPress
                                         val threshold = rowHeightPx * 0.55f
                                         if (dragAccumulator > threshold && currentIndex < entries.lastIndex) {
-                                            viewModel.move(currentIndex, currentIndex + 1)
+                                            onMove(currentIndex, currentIndex + 1)
                                             dragAccumulator -= rowHeightPx
                                         } else if (dragAccumulator < -threshold && currentIndex > 0) {
-                                            viewModel.move(currentIndex, currentIndex - 1)
+                                            onMove(currentIndex, currentIndex - 1)
                                             dragAccumulator += rowHeightPx
                                         }
                                     },
@@ -211,13 +242,13 @@ fun NavigationBarSettingsContent(
                                     CustomAccessibilityAction("Move up") {
                                         val entries = state.entries
                                         val index = entries.indexOfFirst { it.id == entry.id }
-                                        if (index > 0) viewModel.move(index, index - 1)
+                                        if (index > 0) onMove(index, index - 1)
                                         true
                                     },
                                     CustomAccessibilityAction("Move down") {
                                         val entries = state.entries
                                         val index = entries.indexOfFirst { it.id == entry.id }
-                                        if (index in 0 until entries.lastIndex) viewModel.move(index, index + 1)
+                                        if (index in 0 until entries.lastIndex) onMove(index, index + 1)
                                         true
                                     }
                                 )
@@ -251,7 +282,7 @@ fun NavigationBarSettingsContent(
             state.librariesError.isNotBlank() && state.libraries.isEmpty() -> {
                 InlineErrorBanner(
                     message = state.librariesError,
-                    onRetry = { viewModel.retryLibraries() }
+                    onRetry = onRetryLibraries
                 )
             }
             state.libraries.isEmpty() -> {
@@ -274,7 +305,7 @@ fun NavigationBarSettingsContent(
                         available.forEach { view ->
                             AvailableLibraryRow(
                                 view = view,
-                                onAdd = { viewModel.addLibraryShortcut(view) }
+                                onAdd = { onAddLibrary(view) }
                             )
                         }
                     }
@@ -285,7 +316,7 @@ fun NavigationBarSettingsContent(
         Spacer(Modifier.height(EmbyDesign.spacing.xxs))
         EmbySecondaryButton(
             text = "Restore default navigation",
-            onClick = { viewModel.restoreDefaults() },
+            onClick = onRestoreDefaults,
             modifier = Modifier.fillMaxWidth(),
             icon = Icons.Rounded.Restore
         )
@@ -473,6 +504,36 @@ private fun AvailableLibraryRow(
                 contentDescription = "Add ${view.name} to navigation",
                 tint = EmbyDesign.colors.accentBright,
                 modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Preview(
+    name = "Settings - Navigation bar",
+    widthDp = 360,
+    heightDp = 980,
+    showBackground = true,
+    backgroundColor = 0xFF090C0F
+)
+@Composable
+private fun NavigationBarSettingsPreview() {
+    EmbyLauncherTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(EmbyDesign.colors.background)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            NavigationBarSettingsContent(
+                state = previewNavigationState(),
+                onEnabledChange = { _, _ -> },
+                onRemoveShortcut = {},
+                onMove = { _, _ -> },
+                onAddLibrary = {},
+                onRetryLibraries = {},
+                onRestoreDefaults = {}
             )
         }
     }

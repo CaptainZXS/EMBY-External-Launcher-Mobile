@@ -42,7 +42,7 @@ class LocalServerDetector(context: Context) {
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("Accept-Encoding", "identity")
                     setRequestProperty("Connection", "close")
-                    setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.0")
+                    setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.1")
                 }
                 if (connection.responseCode !in 200..299) continue
                 val body = connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }

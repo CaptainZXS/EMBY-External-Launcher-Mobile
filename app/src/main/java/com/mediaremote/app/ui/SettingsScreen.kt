@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Tune
@@ -65,6 +66,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -82,8 +84,11 @@ import com.mediaremote.app.ShortsSettings
 import com.mediaremote.app.ShortsScanStatus
 import com.mediaremote.app.ui.design.EmbyChip
 import com.mediaremote.app.ui.design.EmbyGlassPillButton
+import com.mediaremote.app.ui.design.EmbyIconButton
 import com.mediaremote.app.ui.design.EmbyOverline
 import com.mediaremote.app.ui.design.EmbySecondaryButton
+import com.mediaremote.app.ui.design.EmbyTopBar
+import com.mediaremote.app.ui.theme.EmbyLauncherTheme
 import com.mediaremote.app.ui.theme.GlassLevel
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
@@ -126,7 +131,7 @@ fun SettingsScreen(
         try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
         } catch (_: Exception) {
-            "2.0.0"
+            "2.0.1"
         }
     }
 
@@ -141,106 +146,12 @@ fun SettingsScreen(
 
         // ------------------------------------------------------------ Account
         SettingsSectionTitle("Account")
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = LauncherColors.Surface,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, LauncherColors.Border)
-        ) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(LauncherColors.SurfaceElevated),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Rounded.Person,
-                            contentDescription = null,
-                            tint = LauncherColors.Accent,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = session.user.name.ifBlank { "Emby user" },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = LauncherColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = session.serverName.ifBlank { "Emby server" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LauncherColors.TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Rounded.Wifi,
-                        contentDescription = null,
-                        tint = LauncherColors.TextMuted,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = session.session.serverUrl,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LauncherColors.TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (session.serverVersion.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Emby Server ${session.serverVersion}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LauncherColors.TextMuted
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = { showSignOutDialog = true },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, EmbyDesign.colors.error.copy(alpha = 0.65f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = LauncherColors.Error)
-                    ) {
-                        Text("Log out")
-                    }
-                    OutlinedButton(
-                        onClick = { viewModel.refreshLibrary() },
-                        enabled = !state.refreshingLibrary,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, LauncherColors.Border)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp),
-                            tint = LauncherColors.TextPrimary
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (state.refreshingLibrary) "Scanning…" else "Scan library",
-                            color = LauncherColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
+        SettingsAccountCard(
+            session = session,
+            refreshingLibrary = state.refreshingLibrary,
+            onLogout = { showSignOutDialog = true },
+            onScanLibrary = { viewModel.refreshLibrary() }
+        )
 
         // ------------------------------------------------------------ Saved servers
         if (session.profiles.isNotEmpty()) {
@@ -745,6 +656,115 @@ fun SettingsScreen(
     }
 }
 
+@Composable
+private fun SettingsAccountCard(
+    session: SessionState.Active,
+    refreshingLibrary: Boolean,
+    onLogout: () -> Unit,
+    onScanLibrary: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = LauncherColors.Surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, LauncherColors.Border)
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(LauncherColors.SurfaceElevated),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.Person,
+                        contentDescription = null,
+                        tint = LauncherColors.Accent,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = session.user.name.ifBlank { "Emby user" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = LauncherColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = session.serverName.ifBlank { "Emby server" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LauncherColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Rounded.Wifi,
+                    contentDescription = null,
+                    tint = LauncherColors.TextMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = session.session.serverUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LauncherColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (session.serverVersion.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Emby Server ${session.serverVersion}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LauncherColors.TextMuted
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = onLogout,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, EmbyDesign.colors.error.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = LauncherColors.Error)
+                ) {
+                    Text("Log out")
+                }
+                OutlinedButton(
+                    onClick = onScanLibrary,
+                    enabled = !refreshingLibrary,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, LauncherColors.Border)
+                ) {
+                    Icon(
+                        Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp),
+                        tint = LauncherColors.TextPrimary
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (refreshingLibrary) "Scanning…" else "Scan library",
+                        color = LauncherColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
 private fun formatDurationLabel(seconds: Int): String = when {
     seconds % 60 == 0 && seconds >= 60 -> "${seconds / 60} min"
     seconds >= 60 -> "${seconds / 60} min ${seconds % 60} s"
@@ -1170,6 +1190,63 @@ private fun SavedProfileRow(
                         modifier = Modifier.size(20.dp)
                     )
                 }
+            }
+        }
+    }
+}
+
+@Preview(
+    name = "Settings - overview",
+    widthDp = 360,
+    heightDp = 1120,
+    showBackground = true,
+    backgroundColor = 0xFF090C0F
+)
+@Composable
+private fun SettingsOverviewPreview() {
+    EmbyLauncherTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(EmbyDesign.colors.background)
+        ) {
+            EmbyTopBar(
+                title = "Settings",
+                onMenu = {},
+                userInitial = "A",
+                actions = {
+                    EmbyIconButton(
+                        icon = Icons.Rounded.Search,
+                        contentDescription = "Search library",
+                        onClick = {}
+                    )
+                }
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Spacer(Modifier.height(2.dp))
+                SettingsSectionTitle("Account")
+                SettingsAccountCard(
+                    session = previewActiveSession(),
+                    refreshingLibrary = false,
+                    onLogout = {},
+                    onScanLibrary = {}
+                )
+                SettingsSectionTitle("Navigation Bar")
+                NavigationBarSettingsContent(
+                    state = previewNavigationState(),
+                    onEnabledChange = { _, _ -> },
+                    onRemoveShortcut = {},
+                    onMove = { _, _ -> },
+                    onAddLibrary = {},
+                    onRetryLibraries = {},
+                    onRestoreDefaults = {}
+                )
             }
         }
     }

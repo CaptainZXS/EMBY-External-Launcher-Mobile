@@ -28,6 +28,20 @@ class LauncherPreferences(context: Context) {
         get() = prefs.getLong(KEY_LAST_LOCAL_CHECK, 0L)
         set(value) { prefs.edit().putLong(KEY_LAST_LOCAL_CHECK, value).apply() }
 
+    /** Portrait gesture sensitivity for the general video player (0.5..2.0). */
+    var playerGestureSensitivity: Float
+        get() = GeneralPlayerGestureRules.normalizeSensitivity(
+            prefs.getFloat(KEY_PLAYER_GESTURE_SENSITIVITY, GeneralPlayerGestureRules.DEFAULT_SENSITIVITY)
+        )
+        set(value) { prefs.edit().putFloat(KEY_PLAYER_GESTURE_SENSITIVITY, value).apply() }
+
+    /** Horizontal swipe seek span for the general video player, in milliseconds. */
+    var playerSeekIncrementMs: Long
+        get() = GeneralPlayerGestureRules.normalizeSeekIncrement(
+            prefs.getLong(KEY_PLAYER_SEEK_INCREMENT_MS, GeneralPlayerGestureRules.DEFAULT_SEEK_INCREMENT_MS)
+        )
+        set(value) { prefs.edit().putLong(KEY_PLAYER_SEEK_INCREMENT_MS, value).apply() }
+
     fun getString(key: String, default: String = ""): String =
         prefs.getString(key, default) ?: default
 
@@ -41,5 +55,7 @@ class LauncherPreferences(context: Context) {
         const val KEY_AUTO_RECONNECT = "auto_reconnect_enabled"
         const val KEY_LAST_LOCAL_SERVER = "last_local_server_json"
         const val KEY_LAST_LOCAL_CHECK = "last_local_server_check_at"
+        const val KEY_PLAYER_GESTURE_SENSITIVITY = "player_gesture_sensitivity"
+        const val KEY_PLAYER_SEEK_INCREMENT_MS = "player_seek_increment_ms"
     }
 }

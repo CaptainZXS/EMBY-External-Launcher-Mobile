@@ -62,7 +62,13 @@ data class EmbyColors(
     // Overlays.
     val scrim: Color,
     val overlay: Color,
-    val glassHighlight: Color
+    val glassHighlight: Color,
+    // General video player surface and monochrome control tokens (reference design).
+    val playerGradientStart: Color,
+    val playerGradientEnd: Color,
+    val playerControl: Color,
+    val playerControlDim: Color,
+    val playerTrackRemaining: Color
 )
 
 /** Glass-matte intensity presets. Stronger separation only where readability needs it. */
@@ -226,7 +232,12 @@ object EmbyDesign {
         info = Color(0xFF7FB6E8),
         scrim = Color(0xFF000000),
         overlay = Color(0x99000000),
-        glassHighlight = Color(0x1FFFFFFF)
+        glassHighlight = Color(0x1FFFFFFF),
+        playerGradientStart = Color(0xFF5E8A85),
+        playerGradientEnd = Color(0xFF3A6E80),
+        playerControl = Color(0xFFFFFFFF),
+        playerControlDim = Color(0x99FFFFFF),
+        playerTrackRemaining = Color(0x4DFFFFFF)
     )
 
     val spacing: EmbySpacing = EmbySpacing()

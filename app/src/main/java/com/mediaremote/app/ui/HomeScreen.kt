@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,6 +71,7 @@ import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
 import com.mediaremote.app.ui.design.MediaPill
 import com.mediaremote.app.ui.theme.EmbyDesign
+import com.mediaremote.app.ui.theme.EmbyLauncherTheme
 import com.mediaremote.app.ui.theme.GlassLevel
 
 private enum class HomePhase { LOADING, ERROR, CONTENT }
@@ -772,6 +774,77 @@ private fun HomeSectionRow(
                         { onItemLongClick(item) }
                     } else null,
                     onLongClickLabel = "Details"
+                )
+            }
+        }
+    }
+}
+
+@Preview(
+    name = "Home - loading",
+    widthDp = 360,
+    heightDp = 780,
+    showBackground = true,
+    backgroundColor = 0xFF090C0F
+)
+@Composable
+private fun HomeLoadingPreview() {
+    EmbyLauncherTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(EmbyDesign.colors.background)
+        ) {
+            HomeHeader(
+                userName = "Alex Morgan",
+                serverName = "Home Emby Server",
+                refreshing = false,
+                onRefresh = {},
+                onCustomizeHome = {}
+            )
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                HomeLoadingSkeleton(
+                    artwork = ArtworkSettings(),
+                    bottomInset = 0.dp,
+                    wide = false
+                )
+            }
+        }
+    }
+}
+
+@Preview(
+    name = "Home - empty",
+    widthDp = 360,
+    heightDp = 780,
+    showBackground = true,
+    backgroundColor = 0xFF090C0F
+)
+@Composable
+private fun HomeEmptyPreview() {
+    EmbyLauncherTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(EmbyDesign.colors.background)
+        ) {
+            HomeHeader(
+                userName = "Alex Morgan",
+                serverName = "Home Emby Server",
+                refreshing = false,
+                onRefresh = {},
+                onCustomizeHome = {}
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                HomeEmptyState(
+                    allHidden = false,
+                    onOpenCustomizeHome = {},
+                    onRefresh = {}
                 )
             }
         }
