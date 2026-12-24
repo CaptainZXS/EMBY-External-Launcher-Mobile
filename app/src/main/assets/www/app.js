@@ -127,6 +127,7 @@
         discoveryTimer: null,
         discoveredReceivers: [],
         receiverDiscovering: false,
+        receiverDiscoveryCancelled: false,
         receiverDiscoveryTimer: null,
         remoteDiscoveryUiTimer: null,
         embyServers: [],
@@ -1549,6 +1550,7 @@
         }
 
         if (el.disconnectBtn) {
+            el.disconnectBtn.hidden = state.wsState !== 'connected';
             el.disconnectBtn.disabled = !state.config.host;
         }
         if (el.receiverMeta) {
@@ -1749,6 +1751,7 @@
             state.receiverDiscoveryTimer = null;
         }
         state.receiverDiscovering = false;
+        if (state.receiverDiscoveryCancelled) return;
         var list = [];
         try { list = JSON.parse(payloadJson || '[]'); } catch (e) { list = []; }
         if (!Array.isArray(list)) list = [];
@@ -1759,7 +1762,10 @@
                 id: String(item.id || ''),
                 name: String(item.name || item.host || 'Windows PC'),
                 host: String(item.host),
-                port: Number(item.port) || DEFAULT_PORT
+                port: Number(item.port) || DEFAULT_PORT,
+                tls: item.tls === true,
+                protocol: Number(item.protocol) || 2,
+                auth: Array.isArray(item.auth) ? item.auth : []
             };
         });
         state.discoveredServers = state.discoveredReceivers;
@@ -1794,7 +1800,9 @@
                 card.appendChild(icon);
                 var copy = createEl('span', 'conn-server-copy');
                 copy.appendChild(createEl('strong', 'conn-server-name', receiver.name || 'Windows PC'));
-                copy.appendChild(createEl('span', 'conn-server-url', receiver.host + ':' + receiver.port));
+                var statusText = receiver.host + ':' + receiver.port + ' · Online';
+                if (receiver.tls) statusText += ' · TLS';
+                copy.appendChild(createEl('span', 'conn-server-url', statusText));
                 card.appendChild(copy);
                 card.appendChild(svgUse('i-forward', 'icon conn-server-arrow'));
                 card.addEventListener('click', function () {
@@ -1805,7 +1813,14 @@
         }
     }
 
+    function setRemoteDiscoveryButton(scanning) {
+        if (!el.remoteRescanBtn) return;
+        el.remoteRescanBtn.textContent = scanning ? 'Cancel scan' : 'Scan for PCs';
+        el.remoteRescanBtn.disabled = state.formConnecting;
+    }
+
     function finalizeRemoteDiscoveryStatus() {
+        setRemoteDiscoveryButton(false);
         if (!el.remoteDiscoveryStatus) return;
         if (state.discoveredReceivers.length > 0) {
             setRemoteDiscoveryStatus(
@@ -1824,8 +1839,10 @@
 
     function startRemoteReceiverDiscovery() {
         if (state.remoteDiscoveryUiTimer) state.remoteDiscoveryUiTimer = clearTimer(state.remoteDiscoveryUiTimer);
+        state.receiverDiscoveryCancelled = false;
         state.discoveredReceivers = [];
         renderRemoteReceivers();
+        setRemoteDiscoveryButton(true);
         setRemoteDiscoveryStatus('searching', 'Searching for PCs running EMBY External Launcher on your network…');
         if (!window.AndroidRemote || typeof window.AndroidRemote.discover !== 'function') {
             finalizeRemoteDiscoveryStatus();
@@ -1839,6 +1856,15 @@
         }, 3400);
     }
 
+    function cancelRemoteReceiverDiscovery() {
+        state.receiverDiscoveryCancelled = true;
+        if (state.remoteDiscoveryUiTimer) state.remoteDiscoveryUiTimer = clearTimer(state.remoteDiscoveryUiTimer);
+        if (state.receiverDiscoveryTimer) state.receiverDiscoveryTimer = clearTimer(state.receiverDiscoveryTimer);
+        state.receiverDiscovering = false;
+        setRemoteDiscoveryButton(false);
+        setRemoteDiscoveryStatus('empty', 'Scan cancelled. Tap Scan for PCs to search again, scan the QR code, or enter the address and PIN below.');
+    }
+
     function showRemotePinError(message) {
         showConnError(el.remotePinError, message || '');
     }
@@ -1849,6 +1875,7 @@
             el.remoteConnectBtn.disabled = state.formConnecting;
             el.remoteConnectBtn.textContent = state.formConnecting ? 'Connecting…' : 'Connect';
         }
+        if (el.remoteQrBtn) el.remoteQrBtn.disabled = state.formConnecting;
         if (el.remoteRescanBtn) el.remoteRescanBtn.disabled = state.formConnecting;
         if (el.remoteHostInput) el.remoteHostInput.disabled = state.formConnecting;
         if (el.remotePortInput) el.remotePortInput.disabled = state.formConnecting;
@@ -1859,7 +1886,9 @@
         if (!receiver) return;
         if (el.remoteHostInput) el.remoteHostInput.value = receiver.host || '';
         if (el.remotePortInput) el.remotePortInput.value = String(receiver.port || DEFAULT_PORT);
-        showRemotePinError('');
+        showRemotePinError(receiver.tls
+            ? 'This PC uses TLS. Tap Scan QR Code to pair securely with certificate fingerprint verification.'
+            : '');
         try {
             if (el.remotePinInput) {
                 el.remotePinInput.focus();
@@ -1883,6 +1912,7 @@
         if (el.connRemotePin) el.connRemotePin.hidden = false;
         if (el.connEyebrow) el.connEyebrow.textContent = 'Remote Control';
         if (el.sheetTitle) el.sheetTitle.textContent = 'Connect to your PC';
+        if (el.disconnectBtn) el.disconnectBtn.hidden = state.wsState !== 'connected';
         if (el.remoteHostInput) el.remoteHostInput.value = state.config.host || '';
         if (el.remotePortInput) el.remotePortInput.value = String(state.config.port || DEFAULT_PORT);
         if (el.remotePinInput) {
@@ -1890,6 +1920,7 @@
         }
         showRemotePinError('');
         if (!state.formConnecting) setRemoteFormBusy(false);
+        setRemoteDiscoveryButton(false);
         el.sheetBackdrop.hidden = false;
         state.sheetOpen = true;
         document.body.classList.add('sheet-open');
@@ -2227,6 +2258,9 @@
         if (state.embyDiscoveryTimer) {
             state.embyDiscoveryTimer = clearTimer(state.embyDiscoveryTimer);
             state.embyDiscovering = false;
+        }
+        if (state.remoteDiscoveryUiTimer) {
+            cancelRemoteReceiverDiscovery();
         }
         state.sheetHideTimer = window.setTimeout(function () {
             state.sheetHideTimer = null;
@@ -4116,8 +4150,26 @@
         if (el.remoteConnectBtn) {
             el.remoteConnectBtn.addEventListener('click', submitRemotePinConnection);
         }
+        if (el.remoteQrBtn) {
+            el.remoteQrBtn.addEventListener('click', function () {
+                if (state.formConnecting) return;
+                showRemotePinError('');
+                try {
+                    if (window.AndroidRemote && typeof window.AndroidRemote.openQrScanner === 'function') {
+                        window.AndroidRemote.openQrScanner();
+                    } else {
+                        showRemotePinError('QR scanning is available in the native EMBY Remote Control app on this device.');
+                    }
+                } catch (e) {
+                    showRemotePinError('Could not open the QR scanner.');
+                }
+            });
+        }
         if (el.remoteRescanBtn) {
-            el.remoteRescanBtn.addEventListener('click', startRemoteReceiverDiscovery);
+            el.remoteRescanBtn.addEventListener('click', function () {
+                if (state.remoteDiscoveryUiTimer) cancelRemoteReceiverDiscovery();
+                else startRemoteReceiverDiscovery();
+            });
         }
         var bindRemoteInput = function (node) {
             if (!node) return;
@@ -4466,12 +4518,14 @@
         el.embyLibraryRefreshSection = document.getElementById('embyLibraryRefreshSection');
         el.remoteOnlyLauncherSection = document.getElementById('remoteOnlyLauncherSection');
         el.exitRemoteBtn = document.getElementById('exitRemoteBtn');
+        el.connRemotePin = document.getElementById('connRemotePin');
         el.remoteDiscoveryStatus = document.getElementById('remoteDiscoveryStatus');
         el.remoteReceiverList = document.getElementById('remoteReceiverList');
         el.remoteHostInput = document.getElementById('remoteHostInput');
         el.remotePortInput = document.getElementById('remotePortInput');
         el.remotePinInput = document.getElementById('remotePinInput');
         el.remotePinError = document.getElementById('remotePinError');
+        el.remoteQrBtn = document.getElementById('remoteQrBtn');
         el.remoteConnectBtn = document.getElementById('remoteConnectBtn');
         el.remoteRescanBtn = document.getElementById('remoteRescanBtn');
         el.liveVideoEnabledToggle = document.getElementById('liveVideoEnabledToggle');

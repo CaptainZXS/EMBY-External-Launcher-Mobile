@@ -14,8 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 /**
@@ -38,6 +37,7 @@ class RemoteControllerViewModel(application: Application) : AndroidViewModel(app
     val discovering: StateFlow<Boolean> = _discovering.asStateFlow()
 
     private var discoveryJob: Job? = null
+    private var discoveryTimeoutJob: Job? = null
 
     init {
         controller.start()
@@ -45,18 +45,32 @@ class RemoteControllerViewModel(application: Application) : AndroidViewModel(app
 
     fun startDiscovery() {
         if (discoveryJob?.isActive == true) return
+        discoveryTimeoutJob?.cancel()
+        discoveryTimeoutJob = null
         _discovered.value = emptyList()
         _discovering.value = true
         controller.setDiscovering(true)
-        discoveryJob = controller.discover()
-            .onEach { found ->
-                _discovered.value = (_discovered.value + found).distinctBy { it.id }
+        discoveryJob = viewModelScope.launch {
+            try {
+                controller.discover().collect { found ->
+                    _discovered.value = (_discovered.value + found).distinctBy { it.id }
+                }
+            } finally {
+                if (_discovering.value) {
+                    _discovering.value = false
+                    controller.setDiscovering(false)
+                }
+                discoveryTimeoutJob?.cancel()
+                discoveryTimeoutJob = null
             }
-            .launchIn(viewModelScope)
-        viewModelScope.launch {
-            // Discovery flow has a bounded budget; settle UI state afterwards.
-            kotlinx.coroutines.delay(2_900)
+        }
+        discoveryTimeoutJob = viewModelScope.launch {
+            // UDP discovery has a bounded window; settle the UI even if no
+            // callback arrives so the user can retry or use manual entry.
+            kotlinx.coroutines.delay(3_200)
             if (_discovering.value) {
+                discoveryJob?.cancel()
+                discoveryJob = null
                 _discovering.value = false
                 controller.setDiscovering(false)
             }
@@ -64,10 +78,14 @@ class RemoteControllerViewModel(application: Application) : AndroidViewModel(app
     }
 
     fun stopDiscovery() {
+        discoveryTimeoutJob?.cancel()
+        discoveryTimeoutJob = null
         discoveryJob?.cancel()
         discoveryJob = null
-        _discovering.value = false
-        controller.setDiscovering(false)
+        if (_discovering.value) {
+            _discovering.value = false
+            controller.setDiscovering(false)
+        }
     }
 
     fun connect(target: RemoteConnectionTarget) = controller.connect(target)

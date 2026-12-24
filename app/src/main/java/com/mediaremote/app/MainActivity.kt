@@ -501,6 +501,18 @@ class MainActivity : Activity() {
             clearRemoteConnectionInternal()
         }
 
+        /** Open the native remote controller directly on the real QR scanner. */
+        @JavascriptInterface
+        fun openQrScanner() {
+            runOnUiThread {
+                try {
+                    val intent = Intent(this@MainActivity, RemoteControllerActivity::class.java)
+                        .putExtra(RemoteControllerActivity.EXTRA_START_QR_SCANNER, true)
+                    startActivity(intent)
+                } catch (_: Exception) { }
+            }
+        }
+
         /** Close the Remote Control activity and return to the launcher. */
         @JavascriptInterface
         fun exitRemote(): Boolean {
@@ -810,13 +822,18 @@ class MainActivity : Activity() {
                 val serverPort = obj.optInt("port", port)
                 val id = obj.optString("id", "$host:$serverPort")
                 if (!seen.add(id)) continue
+                val tls = obj.optBoolean("tls", false)
+                val scheme = if (tls) "https" else "http"
                 val item = JSONObject()
                 item.put("id", id)
                 item.put("name", obj.optString("name", host))
                 item.put("host", host)
                 item.put("port", serverPort)
+                item.put("protocol", obj.optInt("protocol", 2))
+                item.put("tls", tls)
+                item.put("auth", obj.optJSONArray("auth") ?: JSONArray())
                 item.put("version", obj.optString("version", ""))
-                item.put("url", "http://$host:$serverPort")
+                item.put("url", "$scheme://$host:$serverPort")
                 results.add(item)
             }
         } catch (_: Exception) {

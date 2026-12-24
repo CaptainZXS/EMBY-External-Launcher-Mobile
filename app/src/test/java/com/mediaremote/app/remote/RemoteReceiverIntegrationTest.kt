@@ -18,6 +18,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -52,11 +53,14 @@ class RemoteReceiverIntegrationTest {
     companion object {
         private const val PORT = 18765
         private const val TLS_PORT = 18766
+        private const val DISCOVERY_PORT = 8765
         private const val PIN = "48291734"
         private var harness: Process? = null
         private var tlsHarness: Process? = null
+        private var discoveryHarness: Process? = null
         private var harnessOutput: File? = null
         private var harnessAvailable = false
+        private var discoveryHarnessAvailable = false
 
         @BeforeClass
         @JvmStatic
@@ -73,6 +77,10 @@ class RemoteReceiverIntegrationTest {
             harnessAvailable = harness != null
             if (harnessAvailable) {
                 tlsHarness = startHarness(dll, TLS_PORT.toString(), PIN, "tls", "0.0.0.0")
+                // Lan-bound plain receiver on the documented default port so
+                // the real UDP discovery flow can be exercised end to end.
+                discoveryHarness = startHarness(dll, DISCOVERY_PORT.toString(), PIN, "plain", "0.0.0.0")
+                discoveryHarnessAvailable = discoveryHarness != null
             }
         }
 
@@ -102,6 +110,7 @@ class RemoteReceiverIntegrationTest {
         fun stopDesktopReceiver() {
             harness?.destroyForcibly()
             tlsHarness?.destroyForcibly()
+            discoveryHarness?.destroyForcibly()
         }
     }
 
@@ -191,6 +200,22 @@ class RemoteReceiverIntegrationTest {
         assertFalse(d.tls)
         assertTrue(d.auth.contains("pin"))
         assertTrue(d.id.isNotBlank())
+    }
+
+    @Test
+    fun realControllerDiscoveryFindsDesktopReceiver() = runBlocking {
+        assumeTrue("Real default-port discovery harness required", discoveryHarnessAvailable)
+        val found = withTimeout(8_000) {
+            controller.discover().toList()
+        }
+        assertTrue(
+            "Expected the real desktop receiver on UDP discovery: $found",
+            found.any { it.port == DISCOVERY_PORT }
+        )
+        val receiver = found.first { it.port == DISCOVERY_PORT }
+        assertTrue(receiver.name.isNotBlank())
+        assertTrue(receiver.id.isNotBlank())
+        assertTrue(receiver.host.isNotBlank())
     }
 
     @Test

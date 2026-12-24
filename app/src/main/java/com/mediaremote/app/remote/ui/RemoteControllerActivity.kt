@@ -38,16 +38,24 @@ class RemoteControllerActivity : ComponentActivity() {
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = false
+        val startWithQrScanner = intent?.getBooleanExtra(EXTRA_START_QR_SCANNER, false) == true
         setContent {
             EmbyLauncherTheme {
                 CompositionLocalProvider(
                     LocalRemoteKeyEvents provides keyEvents,
                     LocalRemoteKeyCapture provides capturingKey
                 ) {
-                    RemoteControllerRoot(onExit = { finish() })
+                    RemoteControllerRoot(
+                        onExit = { finish() },
+                        startWithQrScanner = startWithQrScanner
+                    )
                 }
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_START_QR_SCANNER = "startQrScanner"
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {

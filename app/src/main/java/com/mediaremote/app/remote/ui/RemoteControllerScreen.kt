@@ -89,11 +89,22 @@ private sealed interface RemoteRoute {
 }
 
 @Composable
-fun RemoteControllerRoot(onExit: () -> Unit) {
+fun RemoteControllerRoot(
+    onExit: () -> Unit,
+    startWithQrScanner: Boolean = false
+) {
     val vm: RemoteControllerViewModel = viewModel()
     val state by vm.state.collectAsState()
     val settings by vm.settings.collectAsState()
-    var backStack by remember { mutableStateOf(listOf<RemoteRoute>(RemoteRoute.Home)) }
+    var backStack by remember {
+        mutableStateOf(
+            if (startWithQrScanner) {
+                listOf<RemoteRoute>(RemoteRoute.Home, RemoteRoute.Pairing, RemoteRoute.QrScanner)
+            } else {
+                listOf<RemoteRoute>(RemoteRoute.Home)
+            }
+        )
+    }
     val route = backStack.last()
     fun push(next: RemoteRoute) { backStack = backStack + next }
     fun pop() { if (backStack.size > 1) backStack = backStack.dropLast(1) }
@@ -164,7 +175,9 @@ fun RemoteControllerRoot(onExit: () -> Unit) {
                 onBack = { pop() },
                 onConnect = { info ->
                     vm.connect(com.mediaremote.app.remote.controller.RemoteConnectionTarget.fromPairingInfo(info))
-                    backStack = listOf(RemoteRoute.Home)
+                    // Keep the pairing screen visible so the user sees real
+                    // connecting/authenticating progress and the final result.
+                    backStack = listOf(RemoteRoute.Home, RemoteRoute.Pairing)
                 }
             )
         }
