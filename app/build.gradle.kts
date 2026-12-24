@@ -8,7 +8,7 @@ plugins {
 
 // Application display name stays "EMBY External Launcher"; the version is carried
 // in the signed Release APK filename label only.
-val applicationVersionName = "2.0.3"
+val applicationVersionName = "2.0.4"
 
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("keystore.properties")
@@ -41,7 +41,7 @@ android {
         applicationId = "com.mediaremote.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
+        versionCode = 6
         versionName = applicationVersionName
     }
 

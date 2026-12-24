@@ -37,6 +37,14 @@ object AudioPcmDecoder {
         val cancelled: Boolean
     )
 
+    /** Codecs safe to decode with a software MediaCodec while video playback is active. */
+    private const val MAX_PCM_BUFFER_BYTES = 256 * 1024
+
+    private val SUPPORTED_AUDIO_MIMES = setOf(
+        "audio/aac", "audio/mp4a-latm", "audio/mpeg", "audio/mpeg3", "audio/mp3",
+        "audio/ogg", "audio/vorbis", "audio/opus", "audio/raw", "audio/flac"
+    )
+
     fun decode(
         context: Context,
         source: SmartAudioSource,
@@ -68,7 +76,10 @@ object AudioPcmDecoder {
                 minOf(sourceDurationMs, safeStartMs + maxDurationMs)
             } else safeStartMs + maxDurationMs
             extractor.seekTo(safeStartMs * 1_000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-            val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+            val mime = format.getString(MediaFormat.KEY_MIME).orEmpty().lowercase(java.util.Locale.US)
+            if (mime !in SUPPORTED_AUDIO_MIMES) {
+                throw UnsupportedAudioException("Audio codec $mime is not analyzed on this device.")
+            }
             val decoder = MediaCodec.createDecoderByType(mime)
             codec = decoder
             decoder.configure(format, null, null, 0)
@@ -107,7 +118,7 @@ object AudioPcmDecoder {
                     }
                     outputIndex >= 0 -> {
                         val outputBuffer = decoder.getOutputBuffer(outputIndex)
-                        if (outputBuffer != null && bufferInfo.size > 0) {
+                        if (outputBuffer != null && bufferInfo.size > 0 && bufferInfo.size <= MAX_PCM_BUFFER_BYTES) {
                             val timeMs = if (bufferInfo.presentationTimeUs >= 0L) {
                                 bufferInfo.presentationTimeUs / 1_000L
                             } else {

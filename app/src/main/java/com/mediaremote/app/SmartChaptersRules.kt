@@ -14,7 +14,9 @@ data class SmartChaptersSettings(
 ) {
     companion object {
         const val DEFAULT_ENABLED = true
-        const val DEFAULT_AUTO_ANALYZE = true
+        // Off by default so background audio decoding never competes with
+        // ExoPlayer during library playback; users can enable it in Settings.
+        const val DEFAULT_AUTO_ANALYZE = false
         const val DEFAULT_SENSITIVITY = 1.0f
         const val MIN_SENSITIVITY = 0.5f
         const val MAX_SENSITIVITY = 2.0f

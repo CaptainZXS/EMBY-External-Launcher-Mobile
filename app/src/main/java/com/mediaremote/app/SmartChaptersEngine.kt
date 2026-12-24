@@ -80,6 +80,11 @@ class SmartChaptersEngine(
                     settings.value
                 )
             ) return
+            // Do not repeatedly retry an analysis that already failed with the
+            // same settings; only explicit regeneration or a settings change retries.
+            if (existing?.status == "FAILED" &&
+                existing.settingsHash == SmartChaptersSettings.settingsHash(settings.value)
+            ) return
         }
         activeJobs[key]?.cancel()
         val job = scope.launch {
@@ -214,8 +219,17 @@ class SmartChaptersEngine(
             )
             partialWindows.remove(key)
             _analysisState.value = SmartAnalysisUiState(itemId, "COMPLETE", result.processedMs, result.durationMs)
-        } catch (e: Exception) {
-            val message = e.message?.take(160).orEmpty()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            repository.setSmartAnalysis(
+                accountKey, itemId, "CANCELLED", hash,
+                SmartChaptersSettings.ANALYSIS_VERSION,
+                processedMs = 0L
+            )
+            partialWindows.remove(key)
+            _analysisState.value = SmartAnalysisUiState(itemId, "CANCELLED")
+        } catch (t: Throwable) {
+            // Never let audio-decoder/media errors crash the playback process.
+            val message = t.message?.take(160).orEmpty()
             repository.setSmartAnalysis(
                 accountKey, itemId, "FAILED", hash,
                 SmartChaptersSettings.ANALYSIS_VERSION,

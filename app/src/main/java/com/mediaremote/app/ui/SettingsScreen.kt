@@ -135,7 +135,7 @@ fun SettingsScreen(
         try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
         } catch (_: Exception) {
-            "2.0.3"
+            "2.0.4"
         }
     }
 
