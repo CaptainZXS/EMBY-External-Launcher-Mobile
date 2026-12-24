@@ -6,6 +6,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Application display name stays "EMBY External Launcher"; the version is carried
+// in the signed Release APK filename label only.
+val applicationVersionName = "2.0.3"
+
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 if (keystorePropertiesFile.exists()) {
@@ -37,8 +41,8 @@ android {
         applicationId = "com.mediaremote.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.0.2"
+        versionCode = 5
+        versionName = applicationVersionName
     }
 
     signingConfigs {
@@ -96,10 +100,10 @@ android {
 
 androidComponents {
     onVariants(selector().all()) { variant ->
-        val outputName = if (variant.name == "release" && !hasReleaseSigning) {
-            "EMBY-External-Launcher-release-unsigned.apk"
-        } else {
-            "EMBY-External-Launcher-${variant.name}.apk"
+        val outputName = when {
+            variant.name == "release" && hasReleaseSigning -> "Emby External Laucher v$applicationVersionName.apk"
+            variant.name == "release" -> "EMBY-External-Launcher-release-unsigned.apk"
+            else -> "EMBY-External-Launcher-${variant.name}.apk"
         }
         variant.outputs.forEach { output ->
             val outputImpl = output as? com.android.build.api.variant.impl.VariantOutputImpl

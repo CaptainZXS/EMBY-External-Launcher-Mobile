@@ -322,6 +322,42 @@ class ShortsViewModel(
         controller?.skipForward(config.seconds * 1_000L)
     }
 
+    fun smartChaptersFor(itemId: String?): List<SmartChapter> {
+        val session = activeSmartSession() ?: return emptyList()
+        if (itemId == null) return emptyList()
+        val engine = container.smartChapters
+        if (!engine.settings.value.enabled) return emptyList()
+        val accountKey = container.launcherRepository.accountKey(session.serverId, session.userId)
+        return engine.chapters(accountKey, itemId)
+    }
+
+    fun ensureSmartChapters(itemId: String?) {
+        if (itemId == null) return
+        val engine = container.smartChapters
+        if (!engine.settings.value.enabled || !engine.settings.value.autoAnalyze) return
+        val session = activeSmartSession() ?: return
+        engine.ensureAnalyzed(session, itemId, null)
+    }
+
+    fun seekToChapter(targetMs: Long) {
+        controller?.seekTo(targetMs)
+    }
+
+    fun addManualSmartChapter(itemId: String, title: String, startMs: Long): SmartChapter? {
+        val session = activeSmartSession() ?: return null
+        val accountKey = container.launcherRepository.accountKey(session.serverId, session.userId)
+        return container.smartChapters.addManualChapter(accountKey, itemId, title, startMs)
+    }
+
+    fun deleteSmartChapter(itemId: String, chapterId: String) {
+        val session = activeSmartSession() ?: return
+        val accountKey = container.launcherRepository.accountKey(session.serverId, session.userId)
+        container.smartChapters.deleteChapter(accountKey, itemId, chapterId)
+    }
+
+    private fun activeSmartSession(): EmbySession? =
+        embyRepository.activeSessionOrNull()
+
     fun retry() {
         controller?.retry()
     }

@@ -1681,6 +1681,8 @@ data class SettingsUiState(
     val autoPlayNext: Boolean = true,
     val gridView: Boolean = true,
     val skipIntro: SkipIntroSettings = SkipIntroSettings(),
+    val smartChapters: SmartChaptersSettings = SmartChaptersSettings(),
+    val smartChaptersClearedMessage: String = "",
     val artwork: ArtworkSettings = ArtworkSettings(),
     val appIconStyle: AppIconStyle = AppIconStyle.default,
     val refreshingLibrary: Boolean = false,
@@ -1702,7 +1704,8 @@ class SettingsViewModel(
     private val repository: EmbyRepository,
     private val preferences: AppPreferences,
     private val shortsRepository: ShortsRepository,
-    private val appIconManager: AppIconManager
+    private val appIconManager: AppIconManager,
+    private val smartChaptersEngine: SmartChaptersEngine? = null
 ) : ViewModel() {
     private val _state = MutableStateFlow(
         SettingsUiState(
@@ -1710,6 +1713,7 @@ class SettingsViewModel(
             autoPlayNext = preferences.autoPlayNext,
             gridView = preferences.gridView,
             skipIntro = preferences.skipIntro.value,
+            smartChapters = preferences.smartChapters.value,
             artwork = preferences.artwork.value,
             appIconStyle = preferences.appIconStyle.value,
             shorts = preferences.shortsSettings.value
@@ -1749,6 +1753,11 @@ class SettingsViewModel(
                 _state.value = _state.value.copy(skipIntro = skipIntro)
             }
         }
+        viewModelScope.launch {
+            preferences.smartChapters.collect { smartChapters ->
+                _state.value = _state.value.copy(smartChapters = smartChapters)
+            }
+        }
     }
 
     fun setPreferTranscode(value: Boolean) {
@@ -1774,6 +1783,18 @@ class SettingsViewModel(
     fun setSkipIntroSeconds(value: Int) {
         preferences.skipIntroSeconds = value
         _state.value = _state.value.copy(skipIntro = preferences.skipIntro.value)
+    }
+
+    fun setSmartChaptersSettings(value: SmartChaptersSettings) {
+        preferences.setSmartChaptersSettings(value)
+        _state.value = _state.value.copy(smartChapters = preferences.smartChapters.value)
+    }
+
+    fun clearSmartChaptersCache() {
+        val count = smartChaptersEngine?.clearCache() ?: 0
+        _state.value = _state.value.copy(
+            smartChaptersClearedMessage = "Cleared $count cached analysis entries."
+        )
     }
 
     fun setShowArtwork(value: Boolean) {

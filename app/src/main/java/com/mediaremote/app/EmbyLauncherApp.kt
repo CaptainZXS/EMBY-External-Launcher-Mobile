@@ -77,6 +77,7 @@ class AppContainer(context: Context) {
     val repository: EmbyRepository
     val shortsIndexStore: ShortsIndexStore
     val shortsRepository: ShortsRepository
+    val smartChapters: SmartChaptersEngine
 
     init {
         deviceId = authClient.deviceId
@@ -106,6 +107,14 @@ class AppContainer(context: Context) {
             store = shortsIndexStore,
             preferences = preferences,
             ioDispatcher = Dispatchers.IO,
+            scope = appScope
+        )
+        smartChapters = SmartChaptersEngine(
+            context = applicationContext,
+            repository = launcherRepository,
+            embyRepository = repository,
+            preferences = preferences,
+            deviceId = deviceId,
             scope = appScope
         )
         // Non-blocking startup indexing, mapping and lightweight loopback local-server detection.
@@ -321,6 +330,35 @@ class AppPreferences(
     var gridView: Boolean
         get() = store.getBoolean(KEY_GRID_VIEW, true)
         set(value) = store.putBoolean(KEY_GRID_VIEW, value)
+
+    /** Application-owned Smart Chapters analysis preferences. */
+    private val _smartChapters = MutableStateFlow(
+        SmartChaptersSettings(
+            enabled = store.getBoolean(KEY_SMART_CHAPTERS_ENABLED, SmartChaptersSettings.DEFAULT_ENABLED),
+            autoAnalyze = store.getBoolean(KEY_SMART_CHAPTERS_AUTO_ANALYZE, SmartChaptersSettings.DEFAULT_AUTO_ANALYZE),
+            sensitivity = SmartChaptersSettings.normalizeSensitivity(
+                store.getString(KEY_SMART_CHAPTERS_SENSITIVITY, null)?.toFloatOrNull()
+                    ?: SmartChaptersSettings.DEFAULT_SENSITIVITY
+            ),
+            minSpacingSeconds = SmartChaptersSettings.normalizeSpacing(
+                store.getString(KEY_SMART_CHAPTERS_MIN_SPACING, null)?.toIntOrNull()
+                    ?: SmartChaptersSettings.DEFAULT_MIN_SPACING_SECONDS
+            )
+        )
+    )
+    val smartChapters: StateFlow<SmartChaptersSettings> = _smartChapters.asStateFlow()
+
+    fun setSmartChaptersSettings(settings: SmartChaptersSettings) {
+        val normalized = settings.copy(
+            sensitivity = SmartChaptersSettings.normalizeSensitivity(settings.sensitivity),
+            minSpacingSeconds = SmartChaptersSettings.normalizeSpacing(settings.minSpacingSeconds)
+        )
+        store.putBoolean(KEY_SMART_CHAPTERS_ENABLED, normalized.enabled)
+        store.putBoolean(KEY_SMART_CHAPTERS_AUTO_ANALYZE, normalized.autoAnalyze)
+        store.putString(KEY_SMART_CHAPTERS_SENSITIVITY, normalized.sensitivity.toString())
+        store.putString(KEY_SMART_CHAPTERS_MIN_SPACING, normalized.minSpacingSeconds.toString())
+        _smartChapters.value = normalized
+    }
 
     /** Global Skip Intro setting applied to movies, episodes, vertical and horizontal Shorts. */
     private val _skipIntro = MutableStateFlow(
@@ -686,6 +724,10 @@ class AppPreferences(
         private const val KEY_GRID_VIEW = "grid_view"
         private const val KEY_SKIP_INTRO_ENABLED = "skip_intro_enabled"
         private const val KEY_SKIP_INTRO_SECONDS = "skip_intro_seconds"
+        private const val KEY_SMART_CHAPTERS_ENABLED = "smart_chapters_enabled"
+        private const val KEY_SMART_CHAPTERS_AUTO_ANALYZE = "smart_chapters_auto_analyze"
+        private const val KEY_SMART_CHAPTERS_SENSITIVITY = "smart_chapters_sensitivity"
+        private const val KEY_SMART_CHAPTERS_MIN_SPACING = "smart_chapters_min_spacing_seconds"
         private const val KEY_NAV_LAYOUT = "nav_layout_v1"
         private const val KEY_HOME_LAYOUT = "home_section_layout_v1"
         private const val KEY_SHOW_ARTWORK = "home_show_artwork"

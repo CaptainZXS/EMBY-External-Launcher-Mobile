@@ -45,6 +45,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
@@ -67,10 +68,12 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -128,6 +131,8 @@ import com.mediaremote.app.ui.design.EmbyPrimaryButton
 import com.mediaremote.app.ui.design.EmbySecondaryButton
 import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
 import com.mediaremote.app.SkipIntroRules
+import com.mediaremote.app.SmartChapter
+import com.mediaremote.app.SmartChaptersSettings
 import com.mediaremote.app.ui.theme.GlassLevel
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.theme.EmbyDesign
@@ -295,6 +300,8 @@ private fun ShortsFeed(
 
     var controlsVisible by remember { mutableStateOf(true) }
     var fullscreen by remember { mutableStateOf(false) }
+    var chaptersDialog by remember { mutableStateOf(false) }
+    var smartChapters by remember { mutableStateOf<List<SmartChapter>>(emptyList()) }
     val playerSettings = state.settings
     val gestures = rememberShortsGestures(
         settings = playerSettings,
@@ -348,6 +355,16 @@ private fun ShortsFeed(
                     }
                 }
             }
+        }
+    }
+
+    // Background Smart Chapters analysis + cached chapter refresh for the active Short.
+    LaunchedEffect(player.activeItemId) {
+        val activeId = player.activeItemId
+        if (activeId != null) viewModel.ensureSmartChapters(activeId)
+        while (isActive) {
+            smartChapters = viewModel.smartChaptersFor(activeId)
+            delay(PROGRESS_UPDATE_MS)
         }
     }
 
@@ -560,6 +577,17 @@ private fun ShortsFeed(
                         scale = playerSettings.controlScale.scale,
                         onClick = onOpenLibraries
                     )
+                    if (smartChapters.isNotEmpty()) {
+                        ShortsActionButton(
+                            icon = Icons.AutoMirrored.Rounded.List,
+                            label = "Smart Chapters",
+                            scale = playerSettings.controlScale.scale,
+                            onClick = {
+                                controlsVisible = true
+                                chaptersDialog = true
+                            }
+                        )
+                    }
                 }
             }
 
@@ -590,6 +618,17 @@ private fun ShortsFeed(
                 )
             }
         }
+    }
+    if (chaptersDialog && currentEntry != null) {
+        val activeId = currentEntry.item.id
+        ShortsSmartChaptersDialog(
+            chapters = smartChapters,
+            currentPositionMs = viewModel.currentPositionMs(),
+            onSeek = { viewModel.seekToChapter(it); chaptersDialog = false },
+            onAdd = { title -> viewModel.addManualSmartChapter(activeId, title, viewModel.currentPositionMs()) },
+            onDelete = { id -> viewModel.deleteSmartChapter(activeId, id) },
+            onDismiss = { chaptersDialog = false }
+        )
     }
 }
 
@@ -743,6 +782,90 @@ private fun ShortsSkipIntroButton(
             )
         }
     }
+}
+
+/** Application-owned Smart Chapters list for Shorts, with tap-to-seek and manual CRUD. */
+@Composable
+private fun ShortsSmartChaptersDialog(
+    chapters: List<SmartChapter>,
+    currentPositionMs: Long,
+    onSeek: (Long) -> Unit,
+    onAdd: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var newTitle by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = EmbyDesign.colors.surfaceElevated,
+        title = {
+            Text(
+                text = "Smart Chapters",
+                color = EmbyDesign.colors.textPrimary,
+                style = MaterialTheme.typography.titleMedium
+            )
+        },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Text(
+                    text = "Generated on this device from audio. Emby chapters are unaffected.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = EmbyDesign.colors.textSecondary
+                )
+                Spacer(Modifier.height(8.dp))
+                if (chapters.isEmpty()) {
+                    Text(
+                        text = "No Smart Chapters yet for this video.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = EmbyDesign.colors.textSecondary
+                    )
+                }
+                chapters.forEach { chapter ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSeek(chapter.startMs) }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "${formatPlaybackMillis(chapter.startMs)}  ${chapter.title}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = EmbyDesign.colors.textPrimary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (chapter.isManual) "Manual chapter" else "Smart · ${chapter.categoryLabel}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmbyDesign.colors.accentBright
+                            )
+                        }
+                        TextButton(onClick = { onDelete(chapter.chapterId) }) {
+                            Text("Delete", color = EmbyDesign.colors.error)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = newTitle,
+                    onValueChange = { newTitle = it },
+                    label = { Text("Add chapter at ${formatPlaybackMillis(currentPositionMs)}") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TextButton(
+                    onClick = {
+                        onAdd(newTitle.ifBlank { "Chapter ${formatPlaybackMillis(currentPositionMs)}" })
+                        newTitle = ""
+                    }
+                ) {
+                    Text("Add Smart Chapter", color = EmbyDesign.colors.accentBright)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
 }
 
 @Composable
@@ -1013,9 +1136,13 @@ private fun ShortsProgressBar(
     var durationMs by remember(activeItemId) {
         mutableStateOf(viewModel.durationMs().takeIf { it > 0L } ?: durationHintMs)
     }
+    var smartMarkers by remember(activeItemId) {
+        mutableStateOf(viewModel.smartChaptersFor(activeItemId).map { it.startMs })
+    }
     LaunchedEffect(activeItemId) {
         while (isActive) {
             positionMs = viewModel.currentPositionMs().coerceAtLeast(0L)
+            smartMarkers = viewModel.smartChaptersFor(activeItemId).map { it.startMs }
             val duration = viewModel.durationMs()
             if (duration > 0L) durationMs = duration
             else if (durationMs <= 0L && durationHintMs > 0L) durationMs = durationHintMs
@@ -1042,6 +1169,24 @@ private fun ShortsProgressBar(
                     .height(3.dp)
                     .background(EmbyDesign.colors.accentBright)
             )
+            if (total > 0L) {
+                for (markerMs in smartMarkers.take(SmartChaptersSettings.MAX_CHAPTERS_PER_ITEM)) {
+                    if (markerMs !in 0L..total) continue
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(markerMs.toFloat() / total.toFloat())
+                            .align(Alignment.CenterStart)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .width(2.dp)
+                                .height(9.dp)
+                                .background(Color.White)
+                        )
+                    }
+                }
+            }
         }
         Spacer(Modifier.width(EmbyDesign.spacing.md))
         Text(
@@ -1388,6 +1533,8 @@ private fun ShortsLandscapeFeed(
     var cinemaMode by remember { mutableStateOf(false) }
     var controlsLocked by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
+    var chaptersDialog by remember { mutableStateOf(false) }
+    var smartChapters by remember { mutableStateOf<List<SmartChapter>>(emptyList()) }
     val chromeVisible = !cinemaMode && !controlsLocked
     val effectiveControlsVisible = chromeVisible && controlsVisible
     val playerSettings = state.settings
@@ -1476,6 +1623,16 @@ private fun ShortsLandscapeFeed(
                     }
                 }
             }
+        }
+    }
+
+    // Background Smart Chapters analysis + cached chapter refresh for the active video.
+    LaunchedEffect(player.activeItemId) {
+        val activeId = player.activeItemId
+        if (activeId != null) viewModel.ensureSmartChapters(activeId)
+        while (isActive) {
+            smartChapters = viewModel.smartChaptersFor(activeId)
+            delay(PROGRESS_UPDATE_MS)
         }
     }
 
@@ -1793,6 +1950,18 @@ private fun ShortsLandscapeFeed(
                             onOpenDetails(currentEntry.item.id)
                         }
                     )
+                    if (smartChapters.isNotEmpty()) {
+                        ShortsActionButton(
+                            icon = Icons.AutoMirrored.Rounded.List,
+                            label = "Smart Chapters",
+                            scale = playerSettings.controlScale.scale,
+                            showLabel = false,
+                            onClick = {
+                                controlsVisible = true
+                                chaptersDialog = true
+                            }
+                        )
+                    }
                 }
             }
 
@@ -1820,7 +1989,8 @@ private fun ShortsLandscapeFeed(
                     activeItemId = player.activeItemId,
                     durationHintMs = player.durationMs.takeIf { it > 0L }
                         ?: ((currentEntry.durationSeconds ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L),
-                    bottomInset = bottomInset
+                    bottomInset = bottomInset,
+                    smartMarkers = smartChapters.map { it.startMs }
                 )
             }
 
@@ -1868,6 +2038,18 @@ private fun ShortsLandscapeFeed(
                 onAdd = { playlistId -> viewModel.addItemToPlaylist(playlistId) },
                 onCreate = { name -> viewModel.createPlaylistAndAdd(name) },
                 onRetry = { viewModel.openPlaylistPicker(state.playlistPicker.itemId.orEmpty()) }
+            )
+        }
+
+        if (chaptersDialog && currentEntry != null) {
+            val activeId = currentEntry.item.id
+            ShortsSmartChaptersDialog(
+                chapters = smartChapters,
+                currentPositionMs = viewModel.currentPositionMs(),
+                onSeek = { viewModel.seekToChapter(it); chaptersDialog = false },
+                onAdd = { title -> viewModel.addManualSmartChapter(activeId, title, viewModel.currentPositionMs()) },
+                onDelete = { id -> viewModel.deleteSmartChapter(activeId, id) },
+                onDismiss = { chaptersDialog = false }
             )
         }
     }
@@ -1954,7 +2136,8 @@ private fun ShortsLandscapeTimeline(
     viewModel: ShortsViewModel,
     activeItemId: String?,
     durationHintMs: Long,
-    bottomInset: Dp
+    bottomInset: Dp,
+    smartMarkers: List<Long> = emptyList()
 ) {
     var positionMs by remember(activeItemId) {
         mutableStateOf(viewModel.currentPositionMs().coerceAtLeast(0L))
@@ -2031,6 +2214,34 @@ private fun ShortsLandscapeTimeline(
                     .height(3.dp)
                     .background(EmbyDesign.colors.accentBright)
             )
+            if (total > 0L) {
+                for (markerMs in smartMarkers.take(SmartChaptersSettings.MAX_CHAPTERS_PER_ITEM)) {
+                    if (markerMs !in 0L..total) continue
+                    val label = "Smart Chapter at ${formatPlaybackMillis(markerMs)}"
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(markerMs.toFloat() / total.toFloat())
+                            .align(Alignment.CenterStart)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .width(14.dp)
+                                .height(18.dp)
+                                .clickable(onClickLabel = label) { viewModel.seekToChapter(markerMs) }
+                                .semantics { contentDescription = label },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.dp)
+                                    .height(9.dp)
+                                    .background(Color.White)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

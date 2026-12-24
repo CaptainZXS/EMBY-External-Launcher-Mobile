@@ -72,6 +72,8 @@ import com.mediaremote.app.PlayerActivity
 import com.mediaremote.app.GeneralPlayerGestureAxis
 import com.mediaremote.app.GeneralPlayerGestureRules
 import com.mediaremote.app.R
+import com.mediaremote.app.SmartChapter
+import com.mediaremote.app.SmartChaptersSettings
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.theme.EmbyDesign
 import com.mediaremote.app.ui.theme.EmbyLauncherTheme
@@ -102,6 +104,11 @@ data class GeneralPlayerUiState(
     val subtitleEnabled: Boolean = false,
     val showSkipIntro: Boolean = false,
     val skipIntroLabel: String = "Skip Intro",
+    val smartChapters: List<SmartChapter> = emptyList(),
+    val smartChaptersEnabled: Boolean = true,
+    val analysisStatus: String = "",
+    val currentChapterLabel: String = "",
+    val chapterSourceLabel: String = "",
     val gestureSensitivity: Float = GeneralPlayerGestureRules.DEFAULT_SENSITIVITY,
     val seekIncrementMs: Long = GeneralPlayerGestureRules.DEFAULT_SEEK_INCREMENT_MS
 ) {
@@ -125,6 +132,7 @@ data class GeneralPlayerCallbacks(
     val onNextChapter: () -> Unit = {},
     val onSettings: () -> Unit = {},
     val onSubtitles: () -> Unit = {},
+    val onChapterPicker: () -> Unit = {},
     val onFullscreen: () -> Unit = {},
     val onSkipIntro: () -> Unit = {},
     val onLock: () -> Unit = {},
@@ -432,6 +440,7 @@ fun GeneralPlayerControls(
                     progress = state.progress,
                     positionMs = state.positionMs,
                     durationMs = state.durationMs,
+                    smartMarkers = if (state.smartChaptersEnabled) state.smartChapters.map { it.startMs } else emptyList(),
                     onSeekTo = callbacks.onSeekTo,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -596,6 +605,21 @@ fun GeneralPlayerControls(
             }
         }
 
+        if (state.analysisStatus == "RUNNING" && state.controlsVisible && !state.isLocked) {
+            Text(
+                text = "Smart Chapters · analyzing audio…",
+                color = dim,
+                fontSize = 10.sp,
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(
+                        start = if (compact) 16.dp else 20.dp,
+                        bottom = (if (separateDock) dockHeight else 164.dp) + 22.dp
+                    )
+            )
+        }
+
         // Floating lock button in immersive mode; remains the only interactive control when locked.
         if (state.isImmersive) {
             PlayerControlIconButton(
@@ -621,6 +645,7 @@ private fun GeneralPlayerSeekBar(
     progress: Float,
     positionMs: Long,
     durationMs: Long,
+    smartMarkers: List<Long>,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -679,6 +704,32 @@ private fun GeneralPlayerSeekBar(
                 .clip(CircleShape)
                 .background(white)
         )
+        if (durationMs > 0L) {
+            for (markerMs in smartMarkers.take(SmartChaptersSettings.MAX_CHAPTERS_PER_ITEM)) {
+                if (markerMs !in 0L..durationMs) continue
+                val markerOffset = with(density) {
+                    (barWidthPx * (markerMs.toFloat() / durationMs.toFloat()) - 6.dp.toPx())
+                        .coerceAtLeast(0f).toDp()
+                }
+                val label = "Smart Chapter at ${GeneralPlayerGestureRules.formatTime(markerMs)}"
+                Box(
+                    modifier = Modifier
+                        .offset(x = markerOffset)
+                        .width(12.dp)
+                        .height(24.dp)
+                        .clickable(onClickLabel = label) { onSeekTo(markerMs) }
+                        .semantics { contentDescription = label },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .height(10.dp)
+                            .background(EmbyDesign.colors.accentBright)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -761,7 +812,7 @@ private fun GeneralPlayerNavigationRow(
             onClick = callbacks.onPreviousVideo,
             tint = white
         )
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(8.dp))
         NavigationButton(
             painter = painterResource(R.drawable.ic_chapter_prev),
             label = "Previous chapter",
@@ -769,7 +820,7 @@ private fun GeneralPlayerNavigationRow(
             onClick = callbacks.onPreviousChapter,
             tint = white
         )
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(8.dp))
         NavigationButton(
             painter = painterResource(R.drawable.ic_chapter_next),
             label = "Next chapter",
@@ -777,13 +828,23 @@ private fun GeneralPlayerNavigationRow(
             onClick = callbacks.onNextChapter,
             tint = white
         )
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(8.dp))
         NavigationButton(
             painter = painterResource(R.drawable.ic_skip_next),
             label = "Next video",
             enabled = state.hasNextVideo,
             onClick = callbacks.onNextVideo,
             tint = white
+        )
+        Spacer(Modifier.width(8.dp))
+        NavigationButton(
+            painter = painterResource(R.drawable.ic_chapters),
+            label = "Chapters and Smart Chapters",
+            enabled = true,
+            onClick = callbacks.onChapterPicker,
+            tint = if (state.smartChaptersEnabled && state.smartChapters.isNotEmpty()) {
+                EmbyDesign.colors.accentBright
+            } else white
         )
     }
 }

@@ -1202,6 +1202,198 @@ class LauncherRepository(context: Context, private val artworkStore: ArtworkStor
         }
     }
 
+    // ------------------------------------------------------------ Smart Chapters
+    // Application-owned chapters, isolated by account_key and never touching Emby chapter metadata.
+
+    fun getSmartChapters(accountKey: String, itemId: String): List<SmartChapter> {
+        val db = helper.openWritableSafe() ?: return emptyList()
+        return try {
+            db.rawQuery(
+                "SELECT chapter_id, start_ms, end_ms, title, category, confidence, source, user_edited, " +
+                    "analysis_version, created_at, updated_at FROM smart_chapters " +
+                    "WHERE account_key=? AND item_id=? ORDER BY start_ms ASC",
+                arrayOf(accountKey, itemId)
+            ).use { c ->
+                val out = mutableListOf<SmartChapter>()
+                while (c.moveToNext()) {
+                    out.add(
+                        SmartChapter(
+                            chapterId = c.getString(0).orEmpty(),
+                            accountKey = accountKey,
+                            itemId = itemId,
+                            startMs = c.getLong(1),
+                            endMs = if (c.isNull(2)) null else c.getLong(2),
+                            title = c.getString(3).orEmpty(),
+                            category = c.getString(4).orEmpty(),
+                            confidence = c.getDouble(5).toFloat(),
+                            source = c.getString(6).orEmpty().ifBlank { "auto" },
+                            userEdited = c.getInt(7) != 0,
+                            analysisVersion = c.getInt(8),
+                            createdAt = c.getLong(9),
+                            updatedAt = c.getLong(10)
+                        )
+                    )
+                }
+                out
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "getSmartChapters failed: ${e.message.orEmpty()}")
+            emptyList()
+        }
+    }
+
+    fun saveSmartChapters(accountKey: String, itemId: String, chapters: List<SmartChapter>) {
+        val db = helper.openWritableSafe() ?: return
+        val now = System.currentTimeMillis()
+        try {
+            db.beginTransaction()
+            try {
+                // Delete only non-user-edited generated chapters; preserve manual/edited ones.
+                db.delete(
+                    "smart_chapters",
+                    "account_key=? AND item_id=? AND user_edited=0 AND source='auto'",
+                    arrayOf(accountKey, itemId)
+                )
+                for (chapter in chapters) {
+                    if (chapter.userEdited || chapter.isManual) continue
+                    val values = ContentValues().apply {
+                        put("account_key", accountKey)
+                        put("item_id", itemId)
+                        put("chapter_id", chapter.chapterId)
+                        put("start_ms", chapter.startMs)
+                        put("end_ms", chapter.endMs)
+                        put("title", chapter.title)
+                        put("category", chapter.category)
+                        put("confidence", chapter.confidence)
+                        put("source", "auto")
+                        put("user_edited", 0)
+                        put("analysis_version", chapter.analysisVersion)
+                        put("created_at", if (chapter.createdAt > 0L) chapter.createdAt else now)
+                        put("updated_at", now)
+                    }
+                    db.insertWithOnConflict("smart_chapters", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "saveSmartChapters failed: ${e.message.orEmpty()}")
+        }
+    }
+
+    fun upsertSmartChapter(chapter: SmartChapter): Boolean {
+        val db = helper.openWritableSafe() ?: return false
+        val now = System.currentTimeMillis()
+        return try {
+            val values = ContentValues().apply {
+                put("account_key", chapter.accountKey)
+                put("item_id", chapter.itemId)
+                put("chapter_id", chapter.chapterId)
+                put("start_ms", chapter.startMs)
+                put("end_ms", chapter.endMs)
+                put("title", chapter.title)
+                put("category", chapter.category)
+                put("confidence", chapter.confidence)
+                put("source", chapter.source)
+                put("user_edited", if (chapter.userEdited || chapter.isManual) 1 else 0)
+                put("analysis_version", chapter.analysisVersion)
+                put("created_at", if (chapter.createdAt > 0L) chapter.createdAt else now)
+                put("updated_at", now)
+            }
+            db.insertWithOnConflict("smart_chapters", null, values, SQLiteDatabase.CONFLICT_REPLACE) >= 0L
+        } catch (e: Exception) {
+            Log.w(TAG, "upsertSmartChapter failed: ${e.message.orEmpty()}")
+            false
+        }
+    }
+
+    fun deleteSmartChapter(accountKey: String, itemId: String, chapterId: String): Boolean {
+        val db = helper.openWritableSafe() ?: return false
+        return try {
+            db.delete(
+                "smart_chapters",
+                "account_key=? AND item_id=? AND chapter_id=?",
+                arrayOf(accountKey, itemId, chapterId)
+            ) > 0
+        } catch (e: Exception) {
+            Log.w(TAG, "deleteSmartChapter failed: ${e.message.orEmpty()}")
+            false
+        }
+    }
+
+    data class SmartAnalysisRecord(
+        val status: String,
+        val settingsHash: String,
+        val analysisVersion: Int,
+        val processedMs: Long,
+        val durationMs: Long,
+        val error: String = ""
+    )
+
+    fun getSmartAnalysis(accountKey: String, itemId: String): SmartAnalysisRecord? {
+        val db = helper.openWritableSafe() ?: return null
+        return try {
+            db.rawQuery(
+                "SELECT status, settings_hash, analysis_version, processed_ms, duration_ms, error " +
+                    "FROM smart_chapter_analysis WHERE account_key=? AND item_id=?",
+                arrayOf(accountKey, itemId)
+            ).use { c ->
+                if (!c.moveToFirst()) null else SmartAnalysisRecord(
+                    status = c.getString(0).orEmpty(),
+                    settingsHash = c.getString(1).orEmpty(),
+                    analysisVersion = c.getInt(2),
+                    processedMs = c.getLong(3),
+                    durationMs = c.getLong(4),
+                    error = c.getString(5).orEmpty()
+                )
+            }
+        } catch (_: Exception) { null }
+    }
+
+    fun setSmartAnalysis(
+        accountKey: String,
+        itemId: String,
+        status: String,
+        settingsHash: String = "",
+        analysisVersion: Int = SmartChaptersSettings.ANALYSIS_VERSION,
+        processedMs: Long = 0L,
+        durationMs: Long = 0L,
+        error: String = ""
+    ) {
+        val db = helper.openWritableSafe() ?: return
+        val values = ContentValues().apply {
+            put("account_key", accountKey)
+            put("item_id", itemId)
+            put("status", status)
+            put("settings_hash", settingsHash)
+            put("analysis_version", analysisVersion)
+            put("processed_ms", processedMs)
+            put("duration_ms", durationMs)
+            put("error", error)
+            put("updated_at", System.currentTimeMillis())
+        }
+        try {
+            db.insertWithOnConflict("smart_chapter_analysis", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (e: Exception) {
+            Log.w(TAG, "setSmartAnalysis failed: ${e.message.orEmpty()}")
+        }
+    }
+
+    fun clearSmartChaptersCache(accountKey: String? = null): Int {
+        val db = helper.openWritableSafe() ?: return 0
+        return try {
+            val deleted = if (accountKey == null) {
+                db.delete("smart_chapters", "source='auto' AND user_edited=0", null) +
+                    db.delete("smart_chapter_analysis", null, null)
+            } else {
+                db.delete("smart_chapters", "account_key=? AND source='auto' AND user_edited=0", arrayOf(accountKey)) +
+                    db.delete("smart_chapter_analysis", "account_key=?", arrayOf(accountKey))
+            }
+            deleted
+        } catch (_: Exception) { 0 }
+    }
+
     companion object {
         private const val TAG = "LauncherRepository"
     }

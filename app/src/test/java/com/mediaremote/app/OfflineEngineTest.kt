@@ -44,11 +44,12 @@ class OfflineEngineTest {
         val schema = LauncherDatabase.SCHEMA.joinToString("\n")
         for (table in listOf(
             "libraries", "items", "continue_watching", "playback_state", "pending_playback",
-            "local_directories", "local_files", "local_mappings", "artwork_entries", "sync_meta"
+            "local_directories", "local_files", "local_mappings", "artwork_entries", "sync_meta",
+            "smart_chapters", "smart_chapter_analysis"
         )) {
             assertNotNull("missing table $table", schema.takeIf { it.contains("CREATE TABLE IF NOT EXISTS $table") })
         }
-        assertEquals(1, LauncherDatabase.DATABASE_VERSION)
+        assertEquals(2, LauncherDatabase.DATABASE_VERSION)
         assertEquals("launcher.db", LauncherDatabase.DATABASE_NAME)
         assertFalse(schema.contains("CREATE TABLE IF NOT EXISTS credentials"))
     }

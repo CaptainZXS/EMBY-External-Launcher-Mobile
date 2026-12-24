@@ -466,6 +466,17 @@ class ShortsPlaybackController(
         }
     }
 
+    /** Seek to an absolute timestamp, clamped to the actual media duration. */
+    fun seekTo(targetMs: Long) {
+        val exo = player ?: return
+        if (_state.value.error != null) return
+        val duration = effectiveDurationMs()
+        val target = if (duration > 0L) targetMs.coerceIn(0L, duration) else targetMs.coerceAtLeast(0L)
+        exo.seekTo(target)
+        lastKnownPositionMs = target
+        reportProgressAt(target, "Seek", paused = !exo.isPlaying)
+    }
+
     /** Jump forward by [skipMs], clamped to the actual media duration. */
     fun skipForward(skipMs: Long) {
         val exo = player ?: return

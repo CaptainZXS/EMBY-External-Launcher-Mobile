@@ -151,6 +151,17 @@ class PlayerActivity : Activity(), Player.Listener {
 
     private data class CueTransition(val positionMs: Long, val text: String, val bitmap: Bitmap?)
 
+    /** Unified timeline entry: Emby original chapters and application Smart Chapters stay distinct. */
+    private data class MergedChapter(
+        val id: String,
+        val startMs: Long,
+        val title: String,
+        val isSmart: Boolean,
+        val category: String = "",
+        val confidence: Float = 0f,
+        val smartChapter: SmartChapter? = null
+    )
+
     private lateinit var session: EmbySession
     private lateinit var embyStore: EmbySessionStore
     private var launcherApp: EmbyLauncherApp? = null
@@ -193,6 +204,11 @@ class PlayerActivity : Activity(), Player.Listener {
     private var currentPlayback: ResolvedPlayback? = null
     private var playSessionId = ""
     private var chapters: List<EmbyChapter> = emptyList()
+    private var smartChapters: List<SmartChapter> = emptyList()
+    private var smartChaptersEnabled = true
+    private var analysisStatus = ""
+    private var currentChapterLabel = ""
+    private var chapterSourceLabel = ""
     private var currentChapterIndex = -1
     private var selectedAudioStreamIndex: Int? = null
     private var selectedSubtitleStreamIndex: Int? = null
@@ -231,6 +247,13 @@ class PlayerActivity : Activity(), Player.Listener {
     private val progressTicker = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed) return
+            val running = launcherApp?.container?.smartChapters?.analysisState?.value
+                ?.takeIf { it.itemId == itemId && it.isRunning } != null
+            val nextStatus = if (running) "RUNNING" else ""
+            if (nextStatus != analysisStatus) {
+                analysisStatus = nextStatus
+                if (running) syncUiState() else loadSmartChapters(itemId)
+            }
             updateProgressUi()
             mainHandler.postDelayed(this, 100)
         }
@@ -254,6 +277,7 @@ class PlayerActivity : Activity(), Player.Listener {
         autoPlayNext = appPrefs?.autoPlayNext ?: true
         skipIntroEnabled = appPrefs?.skipIntroEnabled ?: SkipIntroRules.DEFAULT_ENABLED
         skipIntroSeconds = appPrefs?.skipIntroSeconds ?: SkipIntroRules.DEFAULT_SECONDS
+        smartChaptersEnabled = launcherApp?.container?.smartChapters?.settings?.value?.enabled ?: true
         val nativePrefs = LauncherPreferences(applicationContext)
         gestureSensitivity = nativePrefs.playerGestureSensitivity
         seekIncrementMs = nativePrefs.playerSeekIncrementMs
@@ -403,15 +427,15 @@ class PlayerActivity : Activity(), Player.Listener {
         val headers = mapOf(
             "X-Emby-Token" to session.accessToken,
             "X-Emby-Client" to "EMBY External Launcher Android",
-            "X-Emby-Client-Version" to "2.0.2",
+            "X-Emby-Client-Version" to "2.0.3",
             "X-Emby-Device-Name" to deviceName(),
             "X-Emby-Device-Id" to authClient.deviceId,
             "Accept" to "*/*",
-            "User-Agent" to "EMBY External Launcher Android/2.0.2 (Media3)"
+            "User-Agent" to "EMBY External Launcher Android/2.0.3 (Media3)"
         )
         val httpFactory = DefaultHttpDataSource.Factory()
             .setDefaultRequestProperties(headers)
-            .setUserAgent("EMBY External Launcher Android/2.0.2 (Media3)")
+            .setUserAgent("EMBY External Launcher Android/2.0.3 (Media3)")
             .setConnectTimeoutMs(9_000)
             .setReadTimeoutMs(18_000)
             .setAllowCrossProtocolRedirects(false)
@@ -489,6 +513,7 @@ class PlayerActivity : Activity(), Player.Listener {
             onSubtitles = { userAction { showSubtitleDialog() } },
             onFullscreen = { userAction { toggleFullscreen() } },
             onSkipIntro = { userAction { skipIntro() } },
+            onChapterPicker = { userAction { showChapterPickerDialog() } },
             onLock = { toggleLock() },
             onToggleControls = { toggleControls() }
         )
@@ -595,7 +620,9 @@ class PlayerActivity : Activity(), Player.Listener {
         lastKnownPositionMs = resumeMs
         lastReportedPositionMs = resumeMs
         chapters = if (details.chapters.isNotEmpty()) details.chapters else source.chapters
+        smartChapters = emptyList()
         currentChapterIndex = -1
+        loadSmartChapters(details.id)
         subtitleTransitions.clear()
         currentSubtitleText = ""
         currentSubtitleBitmap = null
@@ -823,7 +850,7 @@ class PlayerActivity : Activity(), Player.Listener {
             connection.setRequestProperty("X-Emby-Token", session.accessToken)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Accept-Encoding", "identity")
-            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.2 (Media3)")
+            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.3 (Media3)")
             if (method == "POST") {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -862,7 +889,7 @@ class PlayerActivity : Activity(), Player.Listener {
             connection.setRequestProperty("X-Emby-Token", session.accessToken)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.2 (Media3)")
+            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.3 (Media3)")
             val bytes = body.toString().toByteArray(Charsets.UTF_8)
             connection.setFixedLengthStreamingMode(bytes.size)
             connection.outputStream.use { it.write(bytes) }
@@ -1220,27 +1247,82 @@ class PlayerActivity : Activity(), Player.Listener {
         }
     }
 
+    private fun accountKey(): String {
+        return try {
+            launcherApp?.container?.launcherRepository?.accountKey(session.serverId, session.userId).orEmpty()
+        } catch (_: Exception) { "" }
+    }
+
+    /** Loads cached application-owned chapters and schedules background audio analysis. */
+    private fun loadSmartChapters(targetItemId: String) {
+        val engine = launcherApp?.container?.smartChapters ?: return
+        smartChaptersEnabled = engine.settings.value.enabled
+        ioExecutor.execute {
+            try {
+                val cached = engine.chapters(accountKey(), targetItemId)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed || itemId != targetItemId) return@post
+                    smartChapters = cached
+                    updateChapterUi()
+                }
+                if (engine.settings.value.enabled && engine.settings.value.autoAnalyze) {
+                    engine.ensureAnalyzed(session, targetItemId, localUriText.ifBlank { null })
+                }
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun mergedChapters(): List<MergedChapter> {
+        val fromEmby = chapters.map {
+            MergedChapter(
+                id = "emby-${it.startTicks}",
+                startMs = (it.startTicks / 10_000L).coerceAtLeast(0L),
+                title = it.name.ifBlank { "Chapter" },
+                isSmart = false
+            )
+        }
+        val fromSmart = if (smartChaptersEnabled) smartChapters.map {
+            MergedChapter(
+                id = it.chapterId,
+                startMs = it.startMs,
+                title = it.title,
+                isSmart = true,
+                category = it.categoryLabel,
+                confidence = it.confidence,
+                smartChapter = it
+            )
+        } else emptyList()
+        return (fromEmby + fromSmart).sortedBy { it.startMs }
+    }
+
     private fun updateChapterUi() {
-        if (chapters.isEmpty()) {
+        val merged = mergedChapters()
+        if (merged.isEmpty()) {
             currentChapterIndex = -1
+            currentChapterLabel = ""
+            chapterSourceLabel = ""
             syncUiState()
             return
         }
-        val ticks = player.currentPosition.coerceAtLeast(0L) * 10_000L
+        val position = player.currentPosition.coerceAtLeast(0L)
         var index = 0
-        for (i in chapters.indices) {
-            if (chapters[i].startTicks <= ticks) index = i else break
+        for (i in merged.indices) {
+            if (merged[i].startMs <= position) index = i else break
         }
         currentChapterIndex = index
+        val current = merged[index]
+        currentChapterLabel = current.title
+        chapterSourceLabel = if (current.isSmart) "Smart · ${current.category}" else "Emby"
         syncUiState()
     }
 
     private fun seekChapter(direction: Int) {
-        if (chapters.isEmpty()) return
+        val merged = mergedChapters()
+        if (merged.isEmpty()) return
         updateChapterUi()
-        val targetIndex = (currentChapterIndex + direction).coerceIn(0, chapters.size - 1)
+        val targetIndex = (currentChapterIndex + direction).coerceIn(0, merged.size - 1)
         if (targetIndex == currentChapterIndex) return
-        seekToPosition((chapters[targetIndex].startTicks / 10_000L).coerceAtLeast(0L))
+        seekToPosition(merged[targetIndex].startMs)
         updateChapterUi()
     }
 
@@ -1292,8 +1374,7 @@ class PlayerActivity : Activity(), Player.Listener {
             hasPreviousVideo = hasAdjacent(-1),
             hasNextVideo = hasAdjacent(1),
             hasPreviousChapter = currentChapterIndex > 0,
-            hasNextChapter = chapters.isNotEmpty() && currentChapterIndex in chapters.indices &&
-                currentChapterIndex + 1 < chapters.size,
+            hasNextChapter = mergedChapters().let { currentChapterIndex in it.indices && currentChapterIndex + 1 < it.size },
             controlsVisible = controlsVisible && errorOverlay.visibility != View.VISIBLE,
             isImmersive = isImmersive,
             isLocked = isLocked,
@@ -1301,6 +1382,11 @@ class PlayerActivity : Activity(), Player.Listener {
             subtitleEnabled = subtitleEnabled,
             showSkipIntro = SkipIntroRules.shouldShow(skipIntroEnabled, duration, position),
             skipIntroLabel = "Skip Intro · ${SkipIntroRules.formatDuration(skipIntroSeconds)}",
+            smartChapters = smartChapters,
+            smartChaptersEnabled = smartChaptersEnabled,
+            analysisStatus = analysisStatus,
+            currentChapterLabel = currentChapterLabel,
+            chapterSourceLabel = chapterSourceLabel,
             gestureSensitivity = gestureSensitivity,
             seekIncrementMs = seekIncrementMs
         )
@@ -1642,7 +1728,8 @@ class PlayerActivity : Activity(), Player.Listener {
             "Aspect ratio",
             "Orientation",
             "Gesture sensitivity (${GeneralPlayerGestureRules.normalizeSensitivity(gestureSensitivity)}x)",
-            "Seek step (${seekIncrementMs / 1000}s)"
+            "Seek step (${seekIncrementMs / 1000}s)",
+            "Regenerate Smart Chapters"
         ).map { Pair(it, false) }
         showGlassOptionsDialog("Playback settings", entries) { selected ->
             when (selected) {
@@ -1653,6 +1740,98 @@ class PlayerActivity : Activity(), Player.Listener {
                 4 -> toggleRotation()
                 5 -> showGestureSensitivityDialog()
                 6 -> showSeekIncrementDialog()
+                7 -> {
+                    val engine = launcherApp?.container?.smartChapters
+                    if (engine != null && engine.settings.value.enabled) {
+                        engine.regenerate(session, itemId, localUriText.ifBlank { null })
+                        Toast.makeText(this, "Regenerating Smart Chapters from audio…", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "Smart Chapters are disabled in Settings → Media.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showChapterPickerDialog() {
+        val merged = mergedChapters()
+        val entries = merged.map { chapter ->
+            val time = GeneralPlayerGestureRules.formatTime(chapter.startMs)
+            val source = if (chapter.isSmart) "Smart · ${chapter.category}" else "Emby"
+            Pair("$time   ${chapter.title}   [$source]", false)
+        }.toMutableList()
+        entries.add("＋ Add Smart Chapter at ${GeneralPlayerGestureRules.formatTime(player.currentPosition.coerceAtLeast(0L))}" to false)
+        showGlassOptionsDialog("Chapters", entries) { selected ->
+            if (selected == merged.size) {
+                showChapterEditorDialog(null, player.currentPosition.coerceAtLeast(0L))
+                return@showGlassOptionsDialog
+            }
+            val chapter = merged.getOrNull(selected) ?: return@showGlassOptionsDialog
+            seekToPosition(chapter.startMs)
+            if (chapter.isSmart && chapter.smartChapter != null) {
+                showSmartChapterActionsDialog(chapter.smartChapter)
+            }
+        }
+    }
+
+    private fun showSmartChapterActionsDialog(chapter: SmartChapter) {
+        val time = GeneralPlayerGestureRules.formatTime(chapter.startMs)
+        showGlassOptionsDialog(
+            "Smart Chapter · $time",
+            listOf("Jump to chapter", "Edit title", "Delete chapter").map { Pair(it, false) }
+        ) { selected ->
+            when (selected) {
+                0 -> seekToPosition(chapter.startMs)
+                1 -> showChapterEditorDialog(chapter, chapter.startMs)
+                2 -> {
+                    val engine = launcherApp?.container?.smartChapters
+                    if (engine?.deleteChapter(accountKey(), itemId, chapter.chapterId) == true) {
+                        reloadSmartChapters()
+                        Toast.makeText(this, "Smart Chapter deleted.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showChapterEditorDialog(chapter: SmartChapter?, startMs: Long) {
+        val engine = launcherApp?.container?.smartChapters ?: return
+        val input = android.widget.EditText(this).apply {
+            setText(chapter?.title ?: engine.defaultManualTitle(startMs))
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#AFBAC5"))
+            hint = "Chapter title"
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val builder = android.app.AlertDialog.Builder(this)
+            .setTitle(if (chapter == null) "Add Smart Chapter" else "Edit Smart Chapter")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val ok = if (chapter == null) {
+                    engine.addManualChapter(accountKey(), itemId, input.text.toString(), startMs) != null
+                } else {
+                    engine.updateChapter(chapter.copy(title = input.text.toString().trim().ifBlank { chapter.title }))
+                }
+                if (ok) reloadSmartChapters()
+            }
+            .setNegativeButton("Cancel", null)
+        if (chapter != null) {
+            builder.setNeutralButton("Delete") { _, _ ->
+                if (engine.deleteChapter(accountKey(), itemId, chapter.chapterId)) reloadSmartChapters()
+            }
+        }
+        try { currentDialog?.dismiss() } catch (_: Exception) { }
+        currentDialog = builder.show()
+    }
+
+    private fun reloadSmartChapters() {
+        val engine = launcherApp?.container?.smartChapters ?: return
+        ioExecutor.execute {
+            val list = engine.chapters(accountKey(), itemId)
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                smartChapters = list
+                updateChapterUi()
             }
         }
     }

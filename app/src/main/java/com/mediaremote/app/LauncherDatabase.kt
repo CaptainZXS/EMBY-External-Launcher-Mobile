@@ -51,7 +51,8 @@ class LauncherDatabase(private val context: Context) :
         // Preserve a known-good/previous copy before any migration.
         backupDatabaseFile("pre-upgrade-v$oldVersion")
         if (oldVersion < 2) {
-            // Reserved for additive migrations; v1 is the initial persistent engine schema.
+            // Additive v2 migration: application-owned Smart Chapters + analysis cache.
+            for (sql in SMART_CHAPTERS_SCHEMA) db.execSQL(sql)
         }
     }
 
@@ -129,8 +130,40 @@ class LauncherDatabase(private val context: Context) :
 
     companion object {
         const val DATABASE_NAME = "launcher.db"
-        const val DATABASE_VERSION = 1
+        const val DATABASE_VERSION = 2
         const val TAG = "LauncherDatabase"
+
+        val SMART_CHAPTERS_SCHEMA = listOf(
+            """CREATE TABLE IF NOT EXISTS smart_chapters (
+                account_key TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                chapter_id TEXT NOT NULL,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL,
+                confidence REAL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'auto',
+                user_edited INTEGER DEFAULT 0,
+                analysis_version INTEGER NOT NULL,
+                created_at INTEGER,
+                updated_at INTEGER,
+                PRIMARY KEY(account_key, chapter_id)
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_smart_chapters_item ON smart_chapters(account_key, item_id, start_ms)",
+            """CREATE TABLE IF NOT EXISTS smart_chapter_analysis (
+                account_key TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                settings_hash TEXT,
+                analysis_version INTEGER DEFAULT 0,
+                processed_ms INTEGER DEFAULT 0,
+                duration_ms INTEGER DEFAULT 0,
+                error TEXT,
+                updated_at INTEGER,
+                PRIMARY KEY(account_key, item_id)
+            )"""
+        )
 
         val SCHEMA = listOf(
             """CREATE TABLE IF NOT EXISTS libraries (
@@ -285,6 +318,6 @@ class LauncherDatabase(private val context: Context) :
                 value TEXT,
                 updated_at INTEGER
             )"""
-        )
+        ) + SMART_CHAPTERS_SCHEMA
     }
 }

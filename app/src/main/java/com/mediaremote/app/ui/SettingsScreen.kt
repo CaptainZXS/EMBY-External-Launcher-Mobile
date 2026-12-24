@@ -80,6 +80,7 @@ import com.mediaremote.app.LauncherViewModel
 import com.mediaremote.app.SessionState
 import com.mediaremote.app.SettingsViewModel
 import com.mediaremote.app.SkipIntroRules
+import com.mediaremote.app.SmartChaptersSettings
 import com.mediaremote.app.ShortsControlScale
 import com.mediaremote.app.ShortsControlSpacing
 import com.mediaremote.app.ShortsLandscapeControlsPosition
@@ -116,7 +117,7 @@ fun SettingsScreen(
     onOpenOffline: () -> Unit = {}
 ) {
     val bottomInset = LocalEmbyContentBottomInset.current
-    val viewModel = appViewModel { SettingsViewModel(it.repository, it.preferences, it.shortsRepository, it.appIconManager) }
+    val viewModel = appViewModel { SettingsViewModel(it.repository, it.preferences, it.shortsRepository, it.appIconManager, it.smartChapters) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -134,7 +135,7 @@ fun SettingsScreen(
         try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
         } catch (_: Exception) {
-            "2.0.2"
+            "2.0.3"
         }
     }
 
@@ -527,6 +528,21 @@ fun SettingsScreen(
                     onSecondsChange = { viewModel.setSkipIntroSeconds(it) }
                 )
             }
+            HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 8.dp))
+            SmartChaptersSettingsSection(
+                settings = state.smartChapters,
+                clearedMessage = state.smartChaptersClearedMessage,
+                onSettingsChange = { viewModel.setSmartChaptersSettings(it) },
+                onClearCache = { viewModel.clearSmartChaptersCache() },
+                onRegenerate = {
+                    viewModel.setSmartChaptersSettings(state.smartChapters)
+                    Toast.makeText(
+                        context,
+                        "Smart Chapters will regenerate the next time a video is analyzed.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            )
             HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 4.dp))
             ToggleRow(
                 title = "Always transcode",
@@ -1100,6 +1116,93 @@ private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+/** Application-owned audio-based Smart Chapters settings under Settings → Media. */
+@Composable
+private fun SmartChaptersSettingsSection(
+    settings: SmartChaptersSettings,
+    clearedMessage: String,
+    onSettingsChange: (SmartChaptersSettings) -> Unit,
+    onClearCache: () -> Unit,
+    onRegenerate: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = "Smart Chapters",
+            style = MaterialTheme.typography.titleSmall,
+            color = LauncherColors.TextPrimary
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "Generated on this device by analyzing audio energy, peaks and sudden changes. Independent of Emby chapters; your edited chapters are preserved.",
+            style = MaterialTheme.typography.bodySmall,
+            color = LauncherColors.TextSecondary
+        )
+        ToggleRow(
+            title = "Enable Smart Chapters",
+            subtitle = "Show generated chapter markers and navigation alongside Emby chapters.",
+            checked = settings.enabled,
+            onCheckedChange = { onSettingsChange(settings.copy(enabled = it)) }
+        )
+        if (settings.enabled) {
+            ToggleRow(
+                title = "Automatic analysis",
+                subtitle = "Analyze a video's audio in the background when it is played and not yet cached.",
+                checked = settings.autoAnalyze,
+                onCheckedChange = { onSettingsChange(settings.copy(autoAnalyze = it)) }
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Detection sensitivity",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = LauncherColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = if (kotlin.math.abs(settings.sensitivity - 1f) < 0.05f) "Normal"
+                    else "%.1f×".format(settings.sensitivity),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = LauncherColors.Accent
+                )
+            }
+            Slider(
+                value = SmartChaptersSettings.normalizeSensitivity(settings.sensitivity),
+                onValueChange = { onSettingsChange(settings.copy(sensitivity = it)) },
+                valueRange = SmartChaptersSettings.MIN_SENSITIVITY..SmartChaptersSettings.MAX_SENSITIVITY,
+                steps = 5,
+                colors = SliderDefaults.colors(
+                    thumbColor = EmbyDesign.colors.accentBright,
+                    activeTrackColor = EmbyDesign.colors.accent,
+                    inactiveTrackColor = LauncherColors.Border
+                )
+            )
+            ShortsPresetGroup(title = "Minimum spacing between chapters") {
+                SmartChaptersSettings.SPACING_PRESETS.forEach { seconds ->
+                    ShortsPresetChip(
+                        label = SkipIntroRules.formatDuration(seconds),
+                        selected = settings.minSpacingSeconds == seconds,
+                        onClick = { onSettingsChange(settings.copy(minSpacingSeconds = seconds)) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onRegenerate) {
+                    Text("Regenerate chapters")
+                }
+                OutlinedButton(onClick = onClearCache) {
+                    Text("Clear cached analysis")
+                }
+            }
+            if (clearedMessage.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(clearedMessage, style = MaterialTheme.typography.bodySmall, color = LauncherColors.Accent)
+            }
+        }
     }
 }
 
