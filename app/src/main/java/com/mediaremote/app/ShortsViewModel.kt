@@ -66,6 +66,8 @@ data class ShortsUiState(
     val holdToSeekSpeed: Float = ShortsSettings.DEFAULT_HOLD_TO_SEEK_SPEED,
     /** Full Shorts player/gesture/appearance preferences (applied immediately). */
     val settings: ShortsSettings = ShortsSettings(),
+    /** Global Skip Intro setting shared with the normal player. */
+    val skipIntro: SkipIntroSettings = SkipIntroSettings(),
     val feedOrder: ShortsFeedOrder = ShortsFeedOrder.RECENTLY_ADDED,
     val player: ShortsPlayerState = ShortsPlayerState(),
     /** When true, the Shorts screen shows landscape videos instead of the
@@ -109,6 +111,7 @@ class ShortsViewModel(
     private val _state = MutableStateFlow(
         ShortsUiState(
             autoDetect = preferences.shortsSettings.value.autoDetect,
+            skipIntro = preferences.skipIntro.value,
             landscapeMode = initialLandscape
         )
     )
@@ -162,6 +165,11 @@ class ShortsViewModel(
                         settings = settings
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            preferences.skipIntro.collect { skipIntro ->
+                _state.update { it.copy(skipIntro = skipIntro) }
             }
         }
     }
@@ -290,16 +298,28 @@ class ShortsViewModel(
         controller?.toggleMute()
     }
 
-    /** Tap-and-hold fast-forward while the setting is enabled. */
-    fun beginHoldToSeek2x() {
+    /** Tap-and-hold fast-forward (right side) or rewind (left side) while the setting is enabled. */
+    fun beginHoldToSeek2x(onRightSide: Boolean = true) {
         val state = _state.value
         if (!state.holdToSeek2x) return
-        controller?.beginFastForward2x(state.holdToSeekSpeed)
+        if (onRightSide) {
+            controller?.beginFastForward2x(state.holdToSeekSpeed)
+        } else {
+            controller?.beginRewind(state.holdToSeekSpeed)
+        }
     }
 
-    /** End temporary speed before a page switch or interruption. */
+    /** End temporary speed/rewind before a page switch or interruption. */
     fun endHoldToSeek2x() {
         controller?.endFastForward2x()
+        controller?.endRewind()
+    }
+
+    /** Global Skip Intro: seek forward by the configured duration (never past the end). */
+    fun skipIntro() {
+        val config = preferences.skipIntro.value
+        if (!config.enabled) return
+        controller?.skipForward(config.seconds * 1_000L)
     }
 
     fun retry() {

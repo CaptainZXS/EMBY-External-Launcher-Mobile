@@ -42,8 +42,10 @@ data class ShortsPlayerState(
     val durationMs: Long = 0L,
     /** True while tap-and-hold fast-forward at 2x is active. */
     val fastForwarding: Boolean = false,
-    /** Active hold-to-seek playback speed while [fastForwarding] is true. */
+    /** Active hold-to-seek playback speed while [fastForwarding] or [rewinding] is true. */
     val fastForwardSpeed: Float = 2f,
+    /** True while press-and-hold rewind is active in Shorts fullscreen. */
+    val rewinding: Boolean = false,
     val playerGeneration: Int = 0
 ) {
     val showPlayControl: Boolean
@@ -99,6 +101,8 @@ class ShortsPlaybackController(
     private var hostPaused = false
     private var resumeAfterHostPause = false
     private var fastForwarding = false
+    private var rewinding = false
+    private var rewindJob: Job? = null
     private var speedBeforeHold = 1f
     private var generation = 0
 
@@ -237,6 +241,7 @@ class ShortsPlaybackController(
         val exo = ensurePlayer()
         cancelLoad()
         finishSession(reportStop = true)
+        endRewind()
         exo.stop()
         exo.setPlaybackSpeed(1f)
         fastForwarding = false
@@ -263,6 +268,7 @@ class ShortsPlaybackController(
             ended = false,
             durationMs = entryDurationMs(entry),
             fastForwarding = false,
+            rewinding = false,
             fastForwardSpeed = 1f
         )
 
@@ -338,6 +344,7 @@ class ShortsPlaybackController(
         cancelLoad()
         stopProgressTicker()
         finishSession(reportStop = true)
+        endRewind()
         fastForwarding = false
         speedBeforeHold = 1f
         generation++
@@ -366,6 +373,7 @@ class ShortsPlaybackController(
             ended = false,
             durationMs = 0L,
             fastForwarding = false,
+            rewinding = false,
             fastForwardSpeed = 1f
         )
     }
@@ -425,6 +433,7 @@ class ShortsPlaybackController(
      * multiple gestures cannot stack speed changes.
      */
     fun beginFastForward2x(speed: Float = FAST_FORWARD_SPEED) {
+        endRewind()
         val exo = player ?: return
         if (fastForwarding) return
         if (_state.value.activeItemId == null || _state.value.error != null) return
@@ -457,7 +466,61 @@ class ShortsPlaybackController(
         }
     }
 
+    /** Jump forward by [skipMs], clamped to the actual media duration. */
+    fun skipForward(skipMs: Long) {
+        val exo = player ?: return
+        if (_state.value.error != null || skipMs <= 0L) return
+        if (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED) return
+        val duration = effectiveDurationMs()
+        val target = if (duration > 0L) (exo.currentPosition + skipMs).coerceAtMost(duration)
+        else exo.currentPosition + skipMs
+        exo.seekTo(target)
+        lastKnownPositionMs = target
+        reportProgressAt(target, "Seek", paused = !exo.isPlaying)
+    }
+
+    /**
+     * Fullscreen left-side press-and-hold rewind: repeatedly seeks backward at
+     * [speed]× while held, then stops immediately on [endRewind].
+     */
+    fun beginRewind(speed: Float = FAST_FORWARD_SPEED) {
+        endFastForward2x()
+        if (rewinding) return
+        val exo = player ?: return
+        if (_state.value.activeItemId == null || _state.value.error != null) return
+        if (exo.playbackState == Player.STATE_ENDED || exo.playbackState == Player.STATE_IDLE) return
+        val applied = if (speed.isFinite() && speed > 1f) speed else FAST_FORWARD_SPEED
+        rewinding = true
+        _state.value = _state.value.copy(rewinding = true, fastForwardSpeed = applied)
+        rewindJob?.cancel()
+        rewindJob = scope.launch {
+            while (isActive && rewinding) {
+                val current = exo.currentPosition.coerceAtLeast(0L)
+                val target = (current - (REWIND_TICK_MS * applied).toLong()).coerceAtLeast(0L)
+                if (target != current) {
+                    exo.seekTo(target)
+                    lastKnownPositionMs = target
+                }
+                kotlinx.coroutines.delay(REWIND_TICK_MS)
+            }
+        }
+    }
+
+    /** End fullscreen rewind immediately. */
+    fun endRewind() {
+        val wasRewinding = rewinding
+        rewindJob?.cancel()
+        rewindJob = null
+        rewinding = false
+        if (wasRewinding) {
+            reportProgressAt(lastKnownPositionMs, "Seek", paused = false)
+            _state.value = _state.value.copy(rewinding = false, fastForwardSpeed = 1f)
+        }
+    }
+
     fun pauseForHost() {
+        endRewind()
+        endFastForward2x()
         // Interruptions must never leave temporary speed active.
         endFastForward2x()
         hostPaused = true
@@ -515,6 +578,7 @@ class ShortsPlaybackController(
         cancelLoad()
         stopProgressTicker()
         finishSession(reportStop = true)
+        endRewind()
         fastForwarding = false
         speedBeforeHold = 1f
         for (job in prefetchJobs.values) job.cancel()
@@ -835,5 +899,6 @@ class ShortsPlaybackController(
         private const val MAX_PLAYBACK_INFO_CACHE = 8
         private const val PROGRESS_INTERVAL_MS = 10_000L
         private const val FAST_FORWARD_SPEED = 2f
+        private const val REWIND_TICK_MS = 200L
     }
 }

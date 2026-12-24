@@ -48,6 +48,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,6 +79,7 @@ import com.mediaremote.app.EmbyProfile
 import com.mediaremote.app.LauncherViewModel
 import com.mediaremote.app.SessionState
 import com.mediaremote.app.SettingsViewModel
+import com.mediaremote.app.SkipIntroRules
 import com.mediaremote.app.ShortsControlScale
 import com.mediaremote.app.ShortsControlSpacing
 import com.mediaremote.app.ShortsLandscapeControlsPosition
@@ -131,7 +134,7 @@ fun SettingsScreen(
         try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
         } catch (_: Exception) {
-            "2.0.1"
+            "2.0.2"
         }
     }
 
@@ -508,9 +511,23 @@ fun SettingsScreen(
             RemoteConnectButton(onClick = onOpenRemote, modifier = Modifier.fillMaxWidth())
         }
 
-        // ------------------------------------------------------------ Playback
-        SettingsSectionTitle("Playback")
+        // ------------------------------------------------------------ Media
+        SettingsSectionTitle("Media")
         SettingsCard {
+            ToggleRow(
+                title = "Skip Intro",
+                subtitle = "Show a Skip Intro button in movies, episodes, vertical Shorts and horizontal Shorts. Tapping it jumps forward by the configured duration, never past the end.",
+                checked = state.skipIntro.enabled,
+                onCheckedChange = { viewModel.setSkipIntroEnabled(it) }
+            )
+            if (state.skipIntro.enabled) {
+                Spacer(Modifier.height(10.dp))
+                SkipIntroDurationSetting(
+                    seconds = state.skipIntro.seconds,
+                    onSecondsChange = { viewModel.setSkipIntroSeconds(it) }
+                )
+            }
+            HorizontalDivider(color = LauncherColors.Border, modifier = Modifier.padding(vertical = 4.dp))
             ToggleRow(
                 title = "Always transcode",
                 subtitle = "Ask the Emby server to transcode instead of direct playing. Useful when a device cannot decode the original stream.",
@@ -1086,6 +1103,109 @@ private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/** Custom Skip Intro duration in seconds or minutes, applied to all players. */
+@Composable
+private fun SkipIntroDurationSetting(
+    seconds: Int,
+    onSecondsChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var useMinutes by remember { mutableStateOf(seconds >= 60 && seconds % 60 == 0) }
+    val displayedValue = if (useMinutes) {
+        (seconds / 60f).let { value -> if (value % 1f == 0f) value.toInt().toString() else "%.1f".format(value) }
+    } else {
+        seconds.toString()
+    }
+    var inputText by remember(useMinutes) { mutableStateOf(displayedValue) }
+    LaunchedEffect(seconds, useMinutes) {
+        val expected = if (useMinutes) {
+            (seconds / 60f).let { if (it % 1f == 0f) it.toInt().toString() else "%.1f".format(it) }
+        } else seconds.toString()
+        val currentFromInput = inputText.toFloatOrNull()?.let {
+            SkipIntroRules.normalizeSeconds((it * if (useMinutes) 60f else 1f).toInt())
+        }
+        if (currentFromInput != seconds) inputText = expected
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = "Skip duration",
+            style = MaterialTheme.typography.titleSmall,
+            color = LauncherColors.TextPrimary
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Custom amount (${SkipIntroRules.MIN_SECONDS}s–${SkipIntroRules.MAX_SECONDS / 60}m)",
+            style = MaterialTheme.typography.bodySmall,
+            color = LauncherColors.TextSecondary
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = { raw ->
+                    inputText = raw
+                    val parsed = raw.toFloatOrNull()
+                    if (parsed != null && parsed > 0f) {
+                        val totalSeconds = (parsed * if (useMinutes) 60f else 1f).toInt()
+                        onSecondsChange(SkipIntroRules.normalizeSeconds(totalSeconds))
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(52.dp),
+                singleLine = true,
+                label = { Text("Amount", style = MaterialTheme.typography.labelSmall) },
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedTextColor = LauncherColors.TextPrimary,
+                    unfocusedTextColor = LauncherColors.TextPrimary,
+                    focusedLabelColor = EmbyDesign.colors.accentBright,
+                    unfocusedLabelColor = LauncherColors.TextSecondary,
+                    focusedIndicatorColor = EmbyDesign.colors.accent,
+                    unfocusedIndicatorColor = LauncherColors.Border,
+                    cursorColor = EmbyDesign.colors.accentBright
+                )
+            )
+            Spacer(Modifier.width(8.dp))
+            ShortsPresetChip(
+                label = "Seconds",
+                selected = !useMinutes,
+                onClick = { useMinutes = false }
+            )
+            Spacer(Modifier.width(4.dp))
+            ShortsPresetChip(
+                label = "Minutes",
+                selected = useMinutes,
+                onClick = { useMinutes = true }
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Presets",
+            style = MaterialTheme.typography.labelMedium,
+            color = LauncherColors.TextSecondary
+        )
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SkipIntroRules.DURATION_PRESETS_SECONDS.forEach { preset ->
+                ShortsPresetChip(
+                    label = SkipIntroRules.formatDuration(preset),
+                    selected = seconds == preset,
+                    onClick = {
+                        useMinutes = preset >= 60 && preset % 60 == 0
+                        onSecondsChange(preset)
+                    }
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun ToggleRow(
     title: String,
@@ -1190,6 +1310,37 @@ private fun SavedProfileRow(
                         modifier = Modifier.size(20.dp)
                     )
                 }
+            }
+        }
+    }
+}
+
+@Preview(
+    name = "Settings - Skip Intro (seconds)",
+    widthDp = 360,
+    heightDp = 420,
+    showBackground = true,
+    backgroundColor = 0xFF090C0F
+)
+@Composable
+private fun SkipIntroSettingsPreview() {
+    EmbyLauncherTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(EmbyDesign.colors.background)
+                .padding(16.dp)
+        ) {
+            SettingsSectionTitle("Media")
+            SettingsCard {
+                ToggleRow(
+                    title = "Skip Intro",
+                    subtitle = "Show a Skip Intro button in movies, episodes, vertical Shorts and horizontal Shorts.",
+                    checked = true,
+                    onCheckedChange = {}
+                )
+                Spacer(Modifier.height(10.dp))
+                SkipIntroDurationSetting(seconds = 30, onSecondsChange = {})
             }
         }
     }

@@ -1680,6 +1680,7 @@ data class SettingsUiState(
     val preferTranscode: Boolean = false,
     val autoPlayNext: Boolean = true,
     val gridView: Boolean = true,
+    val skipIntro: SkipIntroSettings = SkipIntroSettings(),
     val artwork: ArtworkSettings = ArtworkSettings(),
     val appIconStyle: AppIconStyle = AppIconStyle.default,
     val refreshingLibrary: Boolean = false,
@@ -1708,6 +1709,7 @@ class SettingsViewModel(
             preferTranscode = preferences.preferTranscode,
             autoPlayNext = preferences.autoPlayNext,
             gridView = preferences.gridView,
+            skipIntro = preferences.skipIntro.value,
             artwork = preferences.artwork.value,
             appIconStyle = preferences.appIconStyle.value,
             shorts = preferences.shortsSettings.value
@@ -1742,6 +1744,11 @@ class SettingsViewModel(
                 _state.value = _state.value.copy(appIconStyle = style)
             }
         }
+        viewModelScope.launch {
+            preferences.skipIntro.collect { skipIntro ->
+                _state.value = _state.value.copy(skipIntro = skipIntro)
+            }
+        }
     }
 
     fun setPreferTranscode(value: Boolean) {
@@ -1757,6 +1764,16 @@ class SettingsViewModel(
     fun setGridView(value: Boolean) {
         preferences.gridView = value
         _state.value = _state.value.copy(gridView = value)
+    }
+
+    fun setSkipIntroEnabled(value: Boolean) {
+        preferences.skipIntroEnabled = value
+        _state.value = _state.value.copy(skipIntro = preferences.skipIntro.value)
+    }
+
+    fun setSkipIntroSeconds(value: Int) {
+        preferences.skipIntroSeconds = value
+        _state.value = _state.value.copy(skipIntro = preferences.skipIntro.value)
     }
 
     fun setShowArtwork(value: Boolean) {

@@ -182,6 +182,12 @@ private class SharedPreferencesStore(
     }
 }
 
+/** Global Skip Intro preference shared by the normal player and both Shorts feeds. */
+data class SkipIntroSettings(
+    val enabled: Boolean = SkipIntroRules.DEFAULT_ENABLED,
+    val seconds: Int = SkipIntroRules.DEFAULT_SECONDS
+)
+
 /** Where the compact landscape action column sits by default. */
 enum class ShortsLandscapeControlsPosition(val key: String, val label: String) {
     RIGHT("right", "Right side (default)"),
@@ -315,6 +321,33 @@ class AppPreferences(
     var gridView: Boolean
         get() = store.getBoolean(KEY_GRID_VIEW, true)
         set(value) = store.putBoolean(KEY_GRID_VIEW, value)
+
+    /** Global Skip Intro setting applied to movies, episodes, vertical and horizontal Shorts. */
+    private val _skipIntro = MutableStateFlow(
+        SkipIntroSettings(
+            enabled = store.getBoolean(KEY_SKIP_INTRO_ENABLED, SkipIntroRules.DEFAULT_ENABLED),
+            seconds = SkipIntroRules.normalizeSeconds(
+                store.getString(KEY_SKIP_INTRO_SECONDS, null)?.toIntOrNull()
+                    ?: SkipIntroRules.DEFAULT_SECONDS
+            )
+        )
+    )
+    val skipIntro: StateFlow<SkipIntroSettings> = _skipIntro.asStateFlow()
+
+    var skipIntroEnabled: Boolean
+        get() = _skipIntro.value.enabled
+        set(value) {
+            store.putBoolean(KEY_SKIP_INTRO_ENABLED, value)
+            _skipIntro.value = _skipIntro.value.copy(enabled = value)
+        }
+
+    var skipIntroSeconds: Int
+        get() = _skipIntro.value.seconds
+        set(value) {
+            val normalized = SkipIntroRules.normalizeSeconds(value)
+            store.putString(KEY_SKIP_INTRO_SECONDS, normalized.toString())
+            _skipIntro.value = _skipIntro.value.copy(seconds = normalized)
+        }
 
     /** Remember the last selected sort mode per library type. */
     fun lastSortFor(collectionType: String): String? =
@@ -651,6 +684,8 @@ class AppPreferences(
         private const val KEY_PREFER_TRANSCODE = "prefer_transcode"
         private const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
         private const val KEY_GRID_VIEW = "grid_view"
+        private const val KEY_SKIP_INTRO_ENABLED = "skip_intro_enabled"
+        private const val KEY_SKIP_INTRO_SECONDS = "skip_intro_seconds"
         private const val KEY_NAV_LAYOUT = "nav_layout_v1"
         private const val KEY_HOME_LAYOUT = "home_section_layout_v1"
         private const val KEY_SHOW_ARTWORK = "home_show_artwork"

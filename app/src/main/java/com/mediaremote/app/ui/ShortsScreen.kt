@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Info
@@ -126,6 +127,7 @@ import com.mediaremote.app.formatShortDuration
 import com.mediaremote.app.ui.design.EmbyPrimaryButton
 import com.mediaremote.app.ui.design.EmbySecondaryButton
 import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
+import com.mediaremote.app.SkipIntroRules
 import com.mediaremote.app.ui.theme.GlassLevel
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.theme.EmbyDesign
@@ -292,12 +294,15 @@ private fun ShortsFeed(
         ?: latestItems.size
 
     var controlsVisible by remember { mutableStateOf(true) }
+    var fullscreen by remember { mutableStateOf(false) }
     val playerSettings = state.settings
     val gestures = rememberShortsGestures(
         settings = playerSettings,
-        onTap = { if (!showingEnd) controlsVisible = !controlsVisible },
+        onTap = { if (!showingEnd && !fullscreen) controlsVisible = !controlsVisible },
         onHoldStart = { viewModel.beginHoldToSeek2x() },
-        onHoldEnd = { viewModel.endHoldToSeek2x() }
+        onHoldEnd = { viewModel.endHoldToSeek2x() },
+        fullscreen = fullscreen,
+        onHoldSide = { isRight -> viewModel.beginHoldToSeek2x(isRight) }
     )
 
     // Restore the ViewModel's feed position when items are reordered/removed.
@@ -425,6 +430,7 @@ private fun ShortsFeed(
 
         ShortsSpeedIndicator(
             fastForwarding = player.fastForwarding && playerSettings.showGestureIndicators,
+            rewinding = player.rewinding && playerSettings.showGestureIndicators,
             speed = player.fastForwardSpeed,
             modifier = Modifier.align(Alignment.Center)
         )
@@ -436,8 +442,21 @@ private fun ShortsFeed(
             modifier = Modifier.fillMaxSize()
         )
 
+        if (fullscreen && !showingEnd) {
+            ShortsCinemaIconButton(
+                icon = Icons.Rounded.FullscreenExit,
+                label = "Exit fullscreen",
+                size = 48.dp,
+                onClick = { fullscreen = false },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(end = EmbyDesign.spacing.md, top = EmbyDesign.spacing.md)
+            )
+        }
+
         AnimatedVisibility(
-            visible = controlsVisible || showingEnd,
+            visible = !fullscreen && (controlsVisible || showingEnd),
             enter = fadeIn(tween(160)),
             exit = fadeOut(tween(260)),
             modifier = Modifier
@@ -448,7 +467,8 @@ private fun ShortsFeed(
                 state = state,
                 currentIndex = currentPage,
                 showingEnd = showingEnd,
-                onRescan = { viewModel.rescan() }
+                onRescan = { viewModel.rescan() },
+                onToggleFullscreen = { fullscreen = true }
             )
         }
 
@@ -491,7 +511,7 @@ private fun ShortsFeed(
             }
 
             AnimatedVisibility(
-                visible = controlsVisible && playerSettings.showPlaybackControls,
+                visible = !fullscreen && controlsVisible && playerSettings.showPlaybackControls,
                 enter = fadeIn(tween(160)),
                 exit = fadeOut(tween(240)),
                 modifier = Modifier.align(Alignment.BottomEnd)
@@ -544,7 +564,7 @@ private fun ShortsFeed(
             }
 
             AnimatedVisibility(
-                visible = controlsVisible,
+                visible = !fullscreen && controlsVisible,
                 enter = fadeIn(tween(160)),
                 exit = fadeOut(tween(240)),
                 modifier = Modifier.align(Alignment.BottomStart)
@@ -554,6 +574,19 @@ private fun ShortsFeed(
                     entry = currentEntry,
                     viewModel = viewModel,
                     wide = wide
+                )
+            }
+
+            if (state.skipIntro.enabled && player.activeItemId == currentEntry.item.id &&
+                player.error == null && !player.ended && player.durationMs > 1_000L
+            ) {
+                ShortsSkipIntroButton(
+                    label = "Skip Intro · ${SkipIntroRules.formatDuration(state.skipIntro.seconds)}",
+                    onClick = { viewModel.skipIntro() },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.displayCutout)
+                        .padding(bottom = if (fullscreen) EmbyDesign.spacing.lg else bottomInset + 96.dp)
                 )
             }
         }
@@ -676,12 +709,49 @@ private fun ShortsCinemaIconButton(
     }
 }
 
+/** Persistent Skip Intro pill shared by vertical and horizontal Shorts feeds. */
+@Composable
+private fun ShortsSkipIntroButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    GlassSurface(
+        modifier = modifier,
+        level = GlassLevel.FAB,
+        shape = RoundedCornerShape(EmbyDesign.radius.pill),
+        onClick = onClick,
+        onClickLabel = label
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                maxLines = 1
+            )
+            Icon(
+                imageVector = Icons.Rounded.FastForward,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
 @Composable
 private fun ShortsTopBar(
     state: ShortsUiState,
     currentIndex: Int,
     showingEnd: Boolean,
     onRescan: () -> Unit,
+    onToggleFullscreen: () -> Unit,
     title: String = "Shorts"
 ) {
     Row(
@@ -755,6 +825,14 @@ private fun ShortsTopBar(
             loading = state.scanning,
             size = 38.dp
         )
+        if (!showingEnd && state.items.isNotEmpty()) {
+            ShortsCinemaIconButton(
+                icon = Icons.Rounded.Fullscreen,
+                label = "Enter fullscreen",
+                onClick = onToggleFullscreen,
+                size = 44.dp
+            )
+        }
     }
 }
 
@@ -1333,7 +1411,9 @@ private fun ShortsLandscapeFeed(
         },
         onHoldStart = { viewModel.beginHoldToSeek2x() },
         onHoldEnd = { viewModel.endHoldToSeek2x() },
-        edgeGesturesEnabled = chromeVisible
+        edgeGesturesEnabled = !controlsLocked,
+        fullscreen = cinemaMode,
+        onHoldSide = { isRight -> viewModel.beginHoldToSeek2x(isRight) }
     )
 
     // Restore the ViewModel's feed position when items are reordered/removed.
@@ -1501,6 +1581,7 @@ private fun ShortsLandscapeFeed(
 
         ShortsSpeedIndicator(
             fastForwarding = player.fastForwarding && showIndicators,
+            rewinding = player.rewinding && showIndicators,
             speed = player.fastForwardSpeed,
             modifier = Modifier.align(Alignment.Center)
         )
@@ -1511,6 +1592,20 @@ private fun ShortsLandscapeFeed(
                 landscape = true,
                 controlsPosition = playerSettings.landscapeControlsPosition,
                 modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // In fullscreen (cinema) mode, keep an accessible exit control on screen.
+        if (cinemaMode && !controlsLocked && !showingEnd) {
+            ShortsCinemaIconButton(
+                icon = Icons.Rounded.FullscreenExit,
+                label = "Exit fullscreen",
+                size = 48.dp,
+                onClick = { cinemaMode = false },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(end = EmbyDesign.spacing.md, top = EmbyDesign.spacing.md)
             )
         }
 
@@ -1726,6 +1821,19 @@ private fun ShortsLandscapeFeed(
                     durationHintMs = player.durationMs.takeIf { it > 0L }
                         ?: ((currentEntry.durationSeconds ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L),
                     bottomInset = bottomInset
+                )
+            }
+
+            if (state.skipIntro.enabled && !controlsLocked && player.activeItemId == currentEntry.item.id &&
+                player.error == null && !player.ended && player.durationMs > 1_000L
+            ) {
+                ShortsSkipIntroButton(
+                    label = "Skip Intro · ${SkipIntroRules.formatDuration(state.skipIntro.seconds)}",
+                    onClick = { viewModel.skipIntro() },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .windowInsetsPadding(WindowInsets.displayCutout)
+                        .padding(end = EmbyDesign.spacing.lg, bottom = bottomInset + 64.dp)
                 )
             }
         }
@@ -2654,7 +2762,8 @@ private fun ShortsPlaybackControlsPreview() {
                 state = state,
                 currentIndex = 0,
                 showingEnd = false,
-                onRescan = {}
+                onRescan = {},
+                onToggleFullscreen = {}
             )
             Column(
                 modifier = Modifier

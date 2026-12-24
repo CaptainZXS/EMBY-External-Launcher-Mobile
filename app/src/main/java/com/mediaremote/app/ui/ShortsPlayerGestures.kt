@@ -28,6 +28,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BrightnessMedium
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -235,7 +237,10 @@ fun rememberShortsGestures(
     onHoldEnd: () -> Unit,
     /** When false, edge brightness/volume drags are disabled while pager
      *  swipe navigation and taps remain handled by [onTap]. */
-    edgeGesturesEnabled: Boolean = true
+    edgeGesturesEnabled: Boolean = true,
+    /** In fullscreen, press-and-hold on the right fast-forwards and on the left rewinds. */
+    fullscreen: Boolean = false,
+    onHoldSide: ((Boolean) -> Unit)? = null
 ): ShortsGestureState {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -244,6 +249,8 @@ fun rememberShortsGestures(
     val latestOnTap = rememberUpdatedState(onTap)
     val latestOnHoldStart = rememberUpdatedState(onHoldStart)
     val latestOnHoldEnd = rememberUpdatedState(onHoldEnd)
+    val latestFullscreen = rememberUpdatedState(fullscreen)
+    val latestOnHoldSide = rememberUpdatedState(onHoldSide)
     val brightness = remember(activity) { ShortsBrightnessController(activity) }
     val volume = remember(context.applicationContext) { ShortsVolumeController(context.applicationContext) }
     val runtime = remember { ShortsGestureRuntime() }
@@ -301,12 +308,18 @@ fun rememberShortsGestures(
                 runtime.activePress = token
                 runtime.holdActive = false
                 runtime.holdJob?.cancel()
+                val sideHold = latestFullscreen.value && latestOnHoldSide.value != null
+                val holdRightSide = start.x >= widthPx * 0.5f
                 if (cfg.holdToSeek2x) {
                     runtime.holdJob = scope.launch {
                         delay(cfg.holdToSeekDelayMs.coerceAtLeast(0).toLong())
                         if (runtime.activePress === token) {
                             runtime.holdActive = true
-                            latestOnHoldStart.value()
+                            if (sideHold) {
+                                latestOnHoldSide.value?.invoke(holdRightSide)
+                            } else {
+                                latestOnHoldStart.value()
+                            }
                         }
                     }
                 }
@@ -540,10 +553,11 @@ private fun GestureFeedbackChip(
 fun ShortsSpeedIndicator(
     fastForwarding: Boolean,
     speed: Float,
+    rewinding: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     AnimatedVisibility(
-        visible = fastForwarding,
+        visible = fastForwarding || rewinding,
         enter = fadeIn(tween(120)),
         exit = fadeOut(tween(160)),
         modifier = modifier
@@ -558,14 +572,14 @@ fun ShortsSpeedIndicator(
                 horizontalArrangement = Arrangement.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
+                    imageVector = if (rewinding) Icons.Rounded.FastRewind else Icons.Rounded.FastForward,
                     contentDescription = null,
                     tint = EmbyDesign.colors.accentBright,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(5.dp))
                 Text(
-                    text = formatShortsPlaybackSpeed(speed),
+                    text = formatShortsPlaybackSpeed(speed, rewinding),
                     style = MaterialTheme.typography.labelLarge,
                     color = Color.White
                 )
@@ -574,10 +588,10 @@ fun ShortsSpeedIndicator(
     }
 }
 
-internal fun formatShortsPlaybackSpeed(speed: Float): String {
+internal fun formatShortsPlaybackSpeed(speed: Float, rewinding: Boolean = false): String {
     val safe = if (speed.isFinite() && speed > 1f) speed else 2f
-    return if (safe % 1f == 0f) "${safe.toInt()}× speed"
-    else String.format(Locale.US, "%.1f× speed", safe)
+    val value = if (safe % 1f == 0f) "${safe.toInt()}×" else String.format(Locale.US, "%.1f×", safe)
+    return if (rewinding) "$value rewind" else "$value speed"
 }
 
 private const val FEEDBACK_LINGER_MS = 900L

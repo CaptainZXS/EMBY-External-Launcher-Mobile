@@ -211,6 +211,8 @@ class PlayerActivity : Activity(), Player.Listener {
     private var isBuffering = false
     private var preferTranscode = false
     private var autoPlayNext = true
+    private var skipIntroEnabled = SkipIntroRules.DEFAULT_ENABLED
+    private var skipIntroSeconds = SkipIntroRules.DEFAULT_SECONDS
     private var isSeeking = false
     private var controlsVisible = true
     private var isImmersive = false
@@ -250,6 +252,8 @@ class PlayerActivity : Activity(), Player.Listener {
         val appPrefs = launcherApp?.container?.preferences
         preferTranscode = appPrefs?.preferTranscode ?: false
         autoPlayNext = appPrefs?.autoPlayNext ?: true
+        skipIntroEnabled = appPrefs?.skipIntroEnabled ?: SkipIntroRules.DEFAULT_ENABLED
+        skipIntroSeconds = appPrefs?.skipIntroSeconds ?: SkipIntroRules.DEFAULT_SECONDS
         val nativePrefs = LauncherPreferences(applicationContext)
         gestureSensitivity = nativePrefs.playerGestureSensitivity
         seekIncrementMs = nativePrefs.playerSeekIncrementMs
@@ -399,15 +403,15 @@ class PlayerActivity : Activity(), Player.Listener {
         val headers = mapOf(
             "X-Emby-Token" to session.accessToken,
             "X-Emby-Client" to "EMBY External Launcher Android",
-            "X-Emby-Client-Version" to "2.0.1",
+            "X-Emby-Client-Version" to "2.0.2",
             "X-Emby-Device-Name" to deviceName(),
             "X-Emby-Device-Id" to authClient.deviceId,
             "Accept" to "*/*",
-            "User-Agent" to "EMBY External Launcher Android/2.0.1 (Media3)"
+            "User-Agent" to "EMBY External Launcher Android/2.0.2 (Media3)"
         )
         val httpFactory = DefaultHttpDataSource.Factory()
             .setDefaultRequestProperties(headers)
-            .setUserAgent("EMBY External Launcher Android/2.0.1 (Media3)")
+            .setUserAgent("EMBY External Launcher Android/2.0.2 (Media3)")
             .setConnectTimeoutMs(9_000)
             .setReadTimeoutMs(18_000)
             .setAllowCrossProtocolRedirects(false)
@@ -484,6 +488,7 @@ class PlayerActivity : Activity(), Player.Listener {
             onSettings = { userAction { showPlaybackSettingsDialog() } },
             onSubtitles = { userAction { showSubtitleDialog() } },
             onFullscreen = { userAction { toggleFullscreen() } },
+            onSkipIntro = { userAction { skipIntro() } },
             onLock = { toggleLock() },
             onToggleControls = { toggleControls() }
         )
@@ -818,7 +823,7 @@ class PlayerActivity : Activity(), Player.Listener {
             connection.setRequestProperty("X-Emby-Token", session.accessToken)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Accept-Encoding", "identity")
-            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.1 (Media3)")
+            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.2 (Media3)")
             if (method == "POST") {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -857,7 +862,7 @@ class PlayerActivity : Activity(), Player.Listener {
             connection.setRequestProperty("X-Emby-Token", session.accessToken)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.1 (Media3)")
+            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.2 (Media3)")
             val bytes = body.toString().toByteArray(Charsets.UTF_8)
             connection.setFixedLengthStreamingMode(bytes.size)
             connection.outputStream.use { it.write(bytes) }
@@ -1257,6 +1262,11 @@ class PlayerActivity : Activity(), Player.Listener {
 
     private fun updateAdjacentButtons() = syncUiState()
 
+    private fun skipIntro() {
+        if (!skipIntroEnabled || !isPrepared) return
+        seekToPosition(SkipIntroRules.skipTargetMs(player.currentPosition, skipIntroSeconds, player.duration))
+    }
+
     /** Single source of truth for Compose-rendered player controls. */
     private fun syncUiState() {
         if (!::player.isInitialized) return
@@ -1289,6 +1299,8 @@ class PlayerActivity : Activity(), Player.Listener {
             isLocked = isLocked,
             isPortrait = portrait,
             subtitleEnabled = subtitleEnabled,
+            showSkipIntro = SkipIntroRules.shouldShow(skipIntroEnabled, duration, position),
+            skipIntroLabel = "Skip Intro · ${SkipIntroRules.formatDuration(skipIntroSeconds)}",
             gestureSensitivity = gestureSensitivity,
             seekIncrementMs = seekIncrementMs
         )
