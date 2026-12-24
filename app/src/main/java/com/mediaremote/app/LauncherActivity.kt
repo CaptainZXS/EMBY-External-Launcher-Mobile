@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material.icons.rounded.Tv
@@ -87,6 +88,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.mediaremote.app.remote.ui.RemoteControllerActivity
 import com.mediaremote.app.ui.AuthScreen
 import com.mediaremote.app.ui.CustomizeHomeScreen
 import com.mediaremote.app.ui.DetailsScreen
@@ -104,6 +106,7 @@ import com.mediaremote.app.ui.ShortsScreen
 import com.mediaremote.app.ui.appViewModel
 import com.mediaremote.app.ui.design.EmbyFloatingNavBar
 import com.mediaremote.app.ui.design.EmbyGlassPillButton
+import com.mediaremote.app.ui.design.EmbyIconButton
 import com.mediaremote.app.ui.design.EmbyNavItem
 import com.mediaremote.app.ui.design.EmbyPrimaryButton
 import com.mediaremote.app.ui.design.EmbyProfileDialog
@@ -159,9 +162,7 @@ private object Routes {
 private fun startRemote(context: Context) {
     try {
         context.startActivity(
-            Intent(context, MainActivity::class.java).apply {
-                putExtra(MainActivity.EXTRA_REMOTE_ONLY, true)
-            }
+            Intent(context, RemoteControllerActivity::class.java)
         )
     } catch (e: Exception) {
         Toast.makeText(context, "Could not open Remote Control: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -745,7 +746,16 @@ private fun LauncherScaffold(
                         onBack = onBack,
                         onMenu = openDrawer,
                         userInitial = session.user.name.ifBlank { session.session.userName },
-                        isHome = currentRoute == Routes.HOME
+                        isHome = currentRoute == Routes.HOME,
+                        actions = {
+                            if (currentRoute != Routes.SEARCH) {
+                                EmbyIconButton(
+                                    icon = Icons.Rounded.Search,
+                                    contentDescription = "Search library",
+                                    onClick = { navController.navigate(Routes.SEARCH) { launchSingleTop = true } }
+                                )
+                            }
+                        }
                     )
                     if (session.connectionNotice.isNotBlank()) {
                         GlassSurface(
@@ -893,7 +903,8 @@ private fun LauncherScaffold(
                                     onOpenDetails = openDetails,
                                     parentId = args?.getString("parentId").orEmpty(),
                                     onOpenFolder = openLibraryFolder,
-                                    onNavigateBack = onBack
+                                    onNavigateBack = onBack,
+                                    canNavigateBack = args?.getString("parentId").orEmpty().isNotBlank()
                                 )
                             }
                         }

@@ -90,18 +90,14 @@ playback and an independent WebView remote control.
   error/offline states, dialogs/profile sheet, native PlayerActivity drawables/colors and
   the WebView Remote CSS/theme color. Content stays first: compact bars, minimal padding,
   responsive artwork and fading/unobtrusive player controls.
-- **Tests:** 170 unit tests passed, 0 failed (`DesignEngineTest` 7, `NavCustomizationTest` 22,
-  `EmbyRepositoryTest` 21, `SessionReliabilityTest` 26, `ShortsPipelineTest` 31,
-  `ShortsSettingsTest` 10, `ShortsGestureRulesTest` 10, `HomeCustomizationTest` 14,
-  `PlaybackResolverTest` 10, `EmbyUrlUtilsTest` 6, `EmbyModelsTest` 6, `AppIconStyleTest` 3,
-  `OfflineEngineTest` 4);
-  background Android lint **0 errors**, 167 warnings, 5 hints. Latest APKs (v2 + v3
-  signature verified by the build pipeline): debug
-  `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` (24,577,455 bytes, SHA-256
-  `13eccf563b8f5c5a78a02368acf885c4a14bb4490ba4d431453082aa8812e020`) and signed release
-  `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` (15,575,078 bytes,
-  SHA-256 `f74a59384d56a16d7f7bf5036f2ad04b74ed6db036ce488d1703539a91dea911`), both
-  `com.mediaremote.app` version 2.0.0 (versionCode 2), label `EMBY External Launcher`.
+- **Tests:** 198 unit tests passed, 0 failed across 17 suites; Android lint **0 errors**. Latest APKs
+  (v1/v2/v3 signature verified by the build pipeline): debug
+  `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` (24,694,260 bytes, SHA-256
+  `3DBE67787D6409A85047A9556CE7341884A014BD8A869503660C47A90C322C8A`) and signed release
+  `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` (16,098,175 bytes,
+  SHA-256 `9C46097D4F35BCCD91821F26833336C8F1AFECF96C9632757E08344F3B15790B`), both
+  `com.mediaremote.app` version 2.0.0 (versionCode 2), label `EMBY External Launcher`. The full
+  audit, fixes and verification are documented in `PROJECT_AUDIT/` (see `09_FINAL_VERIFICATION.md`).
 
 ## Reliable session persistence, server reconnection & discovery
 
@@ -139,7 +135,7 @@ playback and an independent WebView remote control.
   host now keeps the `LauncherScaffold` (NavController, back stack, destination ViewModels)
   mounted behind the connection overlay, so a network switch or server-IP rediscovery returns
   the user to the same page instead of recreating Home. Latest APKs are listed in the
-  Premium Design Engine section above (debug 24,577,455 bytes, signed release 15,575,078
+  Premium Design Engine section above (debug 24,694,260 bytes, signed release 16,098,175
   bytes).
   See `EMBY_Launcher_Android_Implementation.md` for limitations (no live Emby server or
   Android device/emulator was available; tests use deterministic fakes).
@@ -526,20 +522,18 @@ Outputs:
 > The current APKs pass `apksigner verify` for v2 + v3 (minSdk 24 reports v1 as not required),
 > carry v1 JAR signature files verified by `jarsigner -verify`, and pass `zipalign -c`.
 
-Latest verified APKs (Premium Design Engine, Home modernization, dynamic bottom navigation):
+Latest verified APKs (full application audit, security/navigation/UI fixes and toolkit setup):
 
-- `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` — 24,577,455 bytes, SHA-256
-  `13eccf563b8f5c5a78a02368acf885c4a14bb4490ba4d431453082aa8812e020` (debug-signed, v1/v2/v3
+- `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` — 24,694,260 bytes, SHA-256
+  `3DBE67787D6409A85047A9556CE7341884A014BD8A869503660C47A90C322C8A` (debug-signed, v1/v2/v3
   signing enabled by the build)
-- `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` — 15,575,078 bytes,
-  SHA-256 `f74a59384d56a16d7f7bf5036f2ad04b74ed6db036ce488d1703539a91dea911` (signed with the
-  existing configured release keystore, v1/v2/v3 signing enabled)
-- Tests: `gradle --offline --no-daemon testDebugUnitTest` — **170 passed, 0 failed**
-  (`DesignEngineTest` 7, `NavCustomizationTest` 22, `EmbyRepositoryTest` 21,
-  `SessionReliabilityTest` 26, `ShortsPipelineTest` 31, `ShortsSettingsTest` 10,
-  `ShortsGestureRulesTest` 10, `HomeCustomizationTest` 14, `PlaybackResolverTest` 10,
-  `EmbyUrlUtilsTest` 6, `EmbyModelsTest` 6, `AppIconStyleTest` 3, `OfflineEngineTest` 4)
-- Lint: `gradle --no-daemon lintDebug` — 0 errors, 167 warnings, 5 hints
+- `app/build/outputs/apk/release/EMBY-External-Launcher-release.apk` — 16,098,175 bytes,
+  SHA-256 `9C46097D4F35BCCD91821F26833336C8F1AFECF96C9632757E08344F3B15790B` (signed with the
+  configured release keystore, v1 JAR + v2/v3 verified; certificate
+  `CN=CaptainZXS, OU=Emby External Launcher, O=CaptainZXS, C=US`, SHA-256
+  `32961903217e8ba209d3a20028e879bc878ee5199637fa33185e34468c6bf792`)
+- Tests: `gradle --offline --no-daemon testDebugUnitTest` — **198 passed, 0 failed** (17 suites)
+- Lint: `gradle --no-daemon lintDebug` — **0 errors**
 - Release build: `gradle --offline --no-daemon assembleRelease` passed `lintVitalRelease`
 - APKs report application label `EMBY External Launcher`, application ID
   `com.mediaremote.app`, version `2.0.0` (versionCode `2`).

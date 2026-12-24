@@ -86,9 +86,9 @@ fun OfflineLibraryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            EmbyChip("${state.localFileCount} local files", selected = false, onClick = {})
-            EmbyChip("${state.matchedCount} matched", selected = false, onClick = {})
-            if (state.unmatchedCount > 0) EmbyChip("${state.unmatchedCount} unmatched", selected = false, onClick = {})
+            EmbyChip("${state.localFileCount} local files", selected = false)
+            EmbyChip("${state.matchedCount} matched", selected = false)
+            if (state.unmatchedCount > 0) EmbyChip("${state.unmatchedCount} unmatched", selected = false)
             Spacer(Modifier.weight(1f))
             EmbyGlassPillButton(
                 text = if (state.loading) "Scanning…" else "Rescan",

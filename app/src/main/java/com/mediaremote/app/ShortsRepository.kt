@@ -143,18 +143,18 @@ class ShortsRepository(
         scanMutex.withLock {
             val session = embyRepository.activeSessionOrNull() ?: run {
                 loadStateLocked()
-                _state.value = _state.value.copy(scanning = false)
+                _state.update { it.copy(scanning = false) }
                 return@withLock null
             }
             ensureOwnerLocked(session)
             val owner = ownerKey(session)
             val settings = preferences.shortsSettings.value
-            _state.value = _state.value.copy(
+            _state.update { it.copy(
                 scanning = true,
                 scanStatus = ShortsScanStatus.SCANNING,
                 scanError = "",
                 progress = ShortsScanProgress()
-            )
+            ) }
             val scanner = ShortsScanner(source, store, clock)
             val report = try {
                 scanner.scan(
@@ -165,7 +165,7 @@ class ShortsRepository(
                         forceReclassification = force
                     ),
                     onProgress = { progress ->
-                        _state.value = _state.value.copy(progress = progress, scanning = true)
+                        _state.update { it.copy(progress = progress, scanning = true) }
                     }
                 )
             } finally {
@@ -174,7 +174,7 @@ class ShortsRepository(
                 } catch (_: Exception) {
                     // Keep the last known state if reloading fails.
                 }
-                _state.value = _state.value.copy(scanning = false)
+                _state.update { it.copy(scanning = false) }
             }
             report
         }
@@ -223,7 +223,7 @@ class ShortsRepository(
                 synchronized(scanLock) {
                     autoScanOwner = null
                 }
-                _state.value = ShortsRepositoryState(loaded = true)
+                _state.update { ShortsRepositoryState(loaded = true) }
             }
         }
     }
@@ -303,20 +303,20 @@ class ShortsRepository(
     }
 
     private fun scheduleScanLocked(force: Boolean) {
-        _state.value = _state.value.copy(scanning = true, scanError = "")
+        _state.update { it.copy(scanning = true, scanError = "") }
         val job = scope.launch(ioDispatcher) {
             try {
                 scan(force)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                _state.value = _state.value.copy(scanning = false)
+                _state.update { it.copy(scanning = false) }
             } finally {
                 val finishedJob = coroutineContext[Job]
                 synchronized(scanLock) {
                     if (scanJob == null || scanJob === finishedJob) {
                         scanJob = null
-                        _state.value = _state.value.copy(scanning = false)
+                        _state.update { it.copy(scanning = false) }
                     }
                 }
             }
@@ -353,20 +353,21 @@ class ShortsRepository(
             } catch (_: Exception) {
             }
         }
-        val current = _state.value
-        _state.value = current.copy(
-            loaded = true,
-            ownerKey = meta[ShortsMetaKeys.OWNER_KEY].orEmpty(),
-            shorts = entries,
-            allVideos = allVideos,
-            scanStatus = status,
-            scanError = scanError,
-            lastSuccessfulScanAt = meta[ShortsMetaKeys.LAST_SUCCESSFUL_SCAN_AT]?.toLongOrNull() ?: 0L,
-            lastAttemptAt = meta[ShortsMetaKeys.LAST_ATTEMPT_AT]?.toLongOrNull() ?: 0L,
-            lastScannedLibraries = meta[ShortsMetaKeys.LAST_SCAN_LIBRARIES]?.toIntOrNull() ?: 0,
-            lastScannedTotalLibraries = meta[ShortsMetaKeys.LAST_SCAN_TOTAL_LIBRARIES]?.toIntOrNull() ?: 0,
-            lastScanItems = meta[ShortsMetaKeys.LAST_SCAN_ITEMS]?.toIntOrNull() ?: 0
-        )
+        _state.update { current ->
+            current.copy(
+                loaded = true,
+                ownerKey = meta[ShortsMetaKeys.OWNER_KEY].orEmpty(),
+                shorts = entries,
+                allVideos = allVideos,
+                scanStatus = status,
+                scanError = scanError,
+                lastSuccessfulScanAt = meta[ShortsMetaKeys.LAST_SUCCESSFUL_SCAN_AT]?.toLongOrNull() ?: 0L,
+                lastAttemptAt = meta[ShortsMetaKeys.LAST_ATTEMPT_AT]?.toLongOrNull() ?: 0L,
+                lastScannedLibraries = meta[ShortsMetaKeys.LAST_SCAN_LIBRARIES]?.toIntOrNull() ?: 0,
+                lastScannedTotalLibraries = meta[ShortsMetaKeys.LAST_SCAN_TOTAL_LIBRARIES]?.toIntOrNull() ?: 0,
+                lastScanItems = meta[ShortsMetaKeys.LAST_SCAN_ITEMS]?.toIntOrNull() ?: 0
+            )
+        }
     }
 
     companion object {

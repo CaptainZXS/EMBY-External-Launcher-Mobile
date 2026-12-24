@@ -83,6 +83,13 @@ class SecretStore(context: Context) {
         prefs.edit().remove(entryKey(key)).commit()
     }
 
+    /** All logical secret keys (without the internal storage prefix). */
+    @Synchronized
+    fun keys(): Set<String> = prefs.all.keys
+        .filter { it.startsWith("entry_") }
+        .map { it.removePrefix("entry_") }
+        .toSet()
+
     /** Decrypt the pre-multi-profile session blob (no AAD) once for migration. */
     @Synchronized
     fun decryptLegacy(blob: String): String? = try {

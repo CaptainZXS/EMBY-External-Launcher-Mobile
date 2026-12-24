@@ -97,15 +97,21 @@ class LauncherDatabase(private val context: Context) :
         lastError = "Database corruption detected; a backup copy was preserved. $message"
         Log.e(TAG, lastError)
         backupDatabaseFile("corrupt")
-        // Preserve the corrupt database file as well (never silently delete it).
+        // Release the cached SQLiteOpenHelper connection before moving files;
+        // otherwise the retry below reuses the old fd/inode and replays stale WAL.
+        closeSafe()
+        // Preserve the corrupt database and its WAL/SHM siblings (never silently delete).
         try {
             val source = appContext.getDatabasePath(DATABASE_NAME)
-            if (source.exists()) {
-                val dir = File(appContext.filesDir, "backups").apply { mkdirs() }
-                source.copyTo(File(dir, "launcher-corrupt-original-${System.currentTimeMillis()}.db"), overwrite = true)
-                // Rename the active corrupt file so SQLite can recreate a clean schema.
-                val moved = File(source.parentFile, "$DATABASE_NAME.corrupt-${System.currentTimeMillis()}")
-                source.renameTo(moved)
+            val stamp = System.currentTimeMillis()
+            val dir = File(appContext.filesDir, "backups").apply { mkdirs() }
+            for (suffix in listOf("", "-wal", "-shm")) {
+                val file = File(source.parentFile, "$DATABASE_NAME$suffix")
+                if (!file.exists()) continue
+                try {
+                    file.copyTo(File(dir, "launcher-corrupt-original-$stamp$suffix"), overwrite = true)
+                    file.renameTo(File(file.parentFile, "$DATABASE_NAME.corrupt-$stamp$suffix"))
+                } catch (_: Exception) { }
             }
         } catch (_: Exception) { }
     }

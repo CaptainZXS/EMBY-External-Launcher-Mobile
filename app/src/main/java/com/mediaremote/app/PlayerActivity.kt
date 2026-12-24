@@ -415,7 +415,7 @@ class PlayerActivity : Activity(), Player.Listener {
             .setUserAgent("EMBY External Launcher Android/2.0.0 (Media3)")
             .setConnectTimeoutMs(9_000)
             .setReadTimeoutMs(18_000)
-            .setAllowCrossProtocolRedirects(true)
+            .setAllowCrossProtocolRedirects(false)
         val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
         val audioAttributes = AudioAttributes.Builder()
@@ -705,6 +705,28 @@ class PlayerActivity : Activity(), Player.Listener {
         preferTranscode = preferTranscode
     )
 
+    /**
+     * Rejects absolute media/subtitle URLs that point to a different origin than
+     * the authenticated Emby server. ExoPlayer attaches X-Emby-Token to every
+     * request, so an untrusted absolute URL would exfiltrate the session token.
+     */
+    private fun trustedMediaUrl(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        val isAbsolute = trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)
+        if (!isAbsolute) return trimmed
+        return try {
+            val configured = java.net.URI(session.serverUrl)
+            val candidate = java.net.URI(trimmed)
+            val sameOrigin = candidate.scheme.equals(configured.scheme, true) &&
+                candidate.host.equals(configured.host, true) &&
+                candidate.port == configured.port &&
+                candidate.userInfo == null
+            if (sameOrigin) trimmed else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun resolvePlayback(details: EmbyItemDetails, source: EmbySource): ResolvedPlayback? {
         val base = session.serverUrl.trimEnd('/')
         val sourceId = source.id.ifBlank { details.mediaSources.firstOrNull()?.id.orEmpty() }
@@ -725,13 +747,13 @@ class PlayerActivity : Activity(), Player.Listener {
         if (!useDirect && !useTranscode) return null
         val rawUrl = if (useDirect) direct else transcode
         val absolute = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) {
-            rawUrl
+            trustedMediaUrl(rawUrl) ?: return null
         } else {
             base + "/" + rawUrl.trimStart('/')
         }
         // The ExoPlayer HTTP data source attaches X-Emby-Token to every
         // request (including HLS segments and side-loaded subtitles), so no
-        // token is ever placed in a URL.
+        // token is ever placed in a URL and only same-origin URLs are loaded.
         val cleanUrl = PlaybackResolver.stripTokenQueryParams(absolute)
         val method = when {
             useTranscode -> "Transcode"
@@ -768,7 +790,9 @@ class PlayerActivity : Activity(), Player.Listener {
             var rawUrl = stream.deliveryUrl.ifBlank {
                 "/Videos/${encode(details.id)}/${encode(sourceId)}/Subtitles/${stream.index}/Stream.$ext"
             }
-            if (!rawUrl.startsWith("http://", true) && !rawUrl.startsWith("https://", true)) {
+            if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) {
+                rawUrl = trustedMediaUrl(rawUrl) ?: continue
+            } else {
                 rawUrl = base + "/" + rawUrl.trimStart('/')
             }
             rawUrl = sanitizeMediaUrl(rawUrl)

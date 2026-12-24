@@ -218,7 +218,7 @@ object EmbyDesign {
         onAccent = Color(0xFF05130A),
         textPrimary = Color(0xFFF2F5F7),
         textSecondary = Color(0xFFAFBAC5),
-        textMuted = Color(0xFF7A8794),
+        textMuted = Color(0xFF8A97A4),
         textOnMedia = Color(0xFFFFFFFF),
         textOnMediaMuted = Color(0xFFD6DEE6),
         error = Color(0xFFFF6B6B),

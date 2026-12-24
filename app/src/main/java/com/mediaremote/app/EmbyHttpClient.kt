@@ -74,6 +74,9 @@ class EmbyHttpClient(private val deviceName: String, private val deviceId: Strin
         body: String?
     ): EmbyApiResponse {
         if (job.cancelled.get()) return EmbyApiResponse(0, "", "CANCELLED")
+        val original = try { URL(urlString) } catch (_: Exception) {
+            return EmbyApiResponse(0, "", "INVALID_SERVER")
+        }
         var connection: HttpURLConnection? = null
         var currentUrl = urlString
         try {
@@ -124,15 +127,23 @@ class EmbyHttpClient(private val deviceName: String, private val deviceId: Strin
                     job.connection = null
                     if (location.isNullOrBlank()) return EmbyApiResponse(status, "", "UNEXPECTED_REDIRECT")
                     val next = URL(url, location)
-                    val sameHost = next.host.equals(url.host, ignoreCase = true)
-                    val downgrade = url.protocol.equals("https", ignoreCase = true) &&
-                        !next.protocol.equals("https", ignoreCase = true)
-                    if (!sameHost || downgrade) return EmbyApiResponse(status, "", "UNSAFE_REDIRECT")
+                    // Only follow redirects that keep the exact original origin
+                    // (scheme, host, port) so credentials are never replayed to
+                    // another port or a downgraded protocol.
+                    val sameOrigin = next.protocol.equals(original.protocol, ignoreCase = true) &&
+                        next.host.equals(original.host, ignoreCase = true) &&
+                        next.port == original.port &&
+                        next.userInfo.isNullOrEmpty()
+                    if (!sameOrigin) return EmbyApiResponse(status, "", "UNSAFE_REDIRECT")
                     currentUrl = next.toString()
                     continue
                 }
                 val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-                val text = stream?.use { readLimited(it, MAX_RESPONSE_BYTES) } ?: ""
+                val text = try {
+                    stream?.use { readLimited(it, MAX_RESPONSE_BYTES) } ?: ""
+                } catch (_: ResponseTooLargeException) {
+                    return EmbyApiResponse(0, "", "RESPONSE_TOO_LARGE")
+                }
                 return EmbyApiResponse(status, text, "")
             }
             return EmbyApiResponse(0, "", "TOO_MANY_REDIRECTS")
@@ -165,6 +176,9 @@ class EmbyHttpClient(private val deviceName: String, private val deviceId: Strin
         "EMBY_UNAVAILABLE" -> "Could not reach the Emby server. Check the address and network."
         "EMBY_DNS_ERROR" -> "The Emby server hostname could not be resolved."
         "EMBY_CLEARTEXT_BLOCKED" -> "Android blocked the unencrypted connection to this Emby server."
+        "RESPONSE_TOO_LARGE" -> "The Emby server returned a response that is too large to process."
+        "TOO_MANY_REDIRECTS" -> "The Emby server redirected too many times."
+        "UNSAFE_REDIRECT" -> "The Emby server redirected to an unexpected address."
         "NO_SESSION" -> "Sign in to your Emby server first."
         "INVALID_SERVER" -> EmbyAuthClient.invalidServerMessage()
         "BAD_REQUEST" -> "Invalid Emby API request."
@@ -180,6 +194,8 @@ class EmbyHttpClient(private val deviceName: String, private val deviceId: Strin
         return true
     }
 
+    private class ResponseTooLargeException : Exception("Response exceeded limit")
+
     private fun readLimited(input: InputStream, limit: Int): String {
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(16 * 1024)
@@ -188,7 +204,7 @@ class EmbyHttpClient(private val deviceName: String, private val deviceId: Strin
             val read = input.read(buffer)
             if (read < 0) break
             total += read
-            if (total > limit) break
+            if (total > limit) throw ResponseTooLargeException()
             out.write(buffer, 0, read)
         }
         return String(out.toByteArray(), Charsets.UTF_8)

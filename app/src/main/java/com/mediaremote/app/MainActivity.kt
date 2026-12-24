@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.util.Base64
 import android.util.Log
 import android.util.LruCache
+import com.mediaremote.app.remote.ui.RemoteControllerActivity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -531,10 +532,8 @@ class MainActivity : Activity() {
         userName: String,
         serverId: String
     ): String {
-        val normalized = serverUrl.trim().trimEnd('/')
-        if (!(normalized.startsWith("http://") || normalized.startsWith("https://")) ||
-            accessToken.isBlank() || userId.isBlank()
-        ) {
+        val normalized = EmbyUrlUtils.normalizeServerUrl(serverUrl)
+        if (normalized == null || accessToken.isBlank() || userId.isBlank()) {
             return JSONObject()
                 .put("hasSession", false)
                 .put("saved", false)
@@ -548,8 +547,10 @@ class MainActivity : Activity() {
             userName = userName.trim(),
             serverId = serverId.trim()
         )
-        embySession = session
         val saved = try { embyStore.save(session) } catch (_: Exception) { false }
+        // Only activate the in-memory session after URL validation and persistence;
+        // otherwise a rejected URL remains live and receives X-Emby-Token.
+        if (saved) embySession = session
         clearArtworkCache()
         return session.infoJson().put("saved", saved).toString()
     }
@@ -836,6 +837,13 @@ class MainActivity : Activity() {
         }
 
         remoteOnly = intent?.getBooleanExtra(EXTRA_REMOTE_ONLY, false) ?: false
+        if (remoteOnly) {
+            // The native Compose controller is the sole active remote UI; the
+            // legacy WebView shell must never run a second protocol client.
+            startActivity(Intent(this, RemoteControllerActivity::class.java))
+            finish()
+            return
+        }
         remoteSecretStore = RemoteSecretStore(applicationContext)
         if (!remoteOnly) {
             embyStore = EmbySessionStore(applicationContext)
@@ -1240,9 +1248,11 @@ class MainActivity : Activity() {
         }
         authJobs.clear()
         try { imageExecutor.shutdownNow() } catch (_: Exception) { }
-        webView.removeJavascriptInterface("AndroidRemote")
-        webView.loadUrl("about:blank")
-        webView.destroy()
+        if (::webView.isInitialized) {
+            webView.removeJavascriptInterface("AndroidRemote")
+            webView.loadUrl("about:blank")
+            webView.destroy()
+        }
         super.onDestroy()
     }
 

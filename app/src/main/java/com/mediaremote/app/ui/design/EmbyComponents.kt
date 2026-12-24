@@ -319,7 +319,7 @@ fun EmbyIconButton(
     tint: Color = EmbyDesign.colors.textPrimary,
     enabled: Boolean = true,
     glass: Boolean = true,
-    size: Dp = 42.dp,
+    size: Dp = EmbyDesign.sizes.minTouchTarget,
     iconSize: Dp = 21.dp
 ) {
     val alpha = if (enabled) 1f else 0.45f
@@ -409,7 +409,7 @@ fun EmbyGlassPillButton(
 fun EmbyChip(
     label: String,
     selected: Boolean,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
@@ -436,7 +436,7 @@ fun EmbyChip(
                 if (selected) EmbyDesign.colors.accent else EmbyDesign.colors.borderSubtle,
                 RoundedCornerShape(EmbyDesign.radius.pill)
             )
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .then(if (onClick != null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -574,8 +574,8 @@ fun EmbyOverline(text: String, modifier: Modifier = Modifier) {
 // ---------------------------------------------------------------------------
 
 /**
- * Compact top bar. Deliberately carries no global search icon: search lives in
- * the contextual library toolbar and the sidebar holds profile + Remote.
+ * Compact top bar. Hosts contextual back/menu controls and an optional actions
+ * slot used by the launcher for global search.
  */
 @Composable
 fun EmbyTopBar(

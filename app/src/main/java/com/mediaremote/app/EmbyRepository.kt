@@ -907,16 +907,8 @@ class EmbyRepository(
             }
             is ApiResult.Success -> {
                 val items = EmbyItem.listFromJson(result.value.optJSONArray("Items"))
-                // Keep the local account-scoped library cache fresh.
-                try {
-                    currentSession()?.let { session ->
-                        if (items.isNotEmpty()) {
-                            offlineCache?.let { cache ->
-                                // Views are also persisted by OfflineSyncEngine; this keeps first run immediate.
-                            }
-                        }
-                    }
-                } catch (_: Exception) { }
+                // Views are persisted by OfflineSyncEngine.fetchLibraries; no duplicate
+                // cache write here.
                 ApiResult.Success(items)
             }
         }

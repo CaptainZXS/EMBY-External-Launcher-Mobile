@@ -220,6 +220,46 @@ class LauncherRepository(context: Context, private val artworkStore: ArtworkStor
         }
     }
 
+    /**
+     * Removes cached items for a library that no longer exist on the server.
+     * Called only after a complete paginated sync of that library.
+     */
+    fun pruneStaleLibraryItems(accountKey: String, libraryId: String, seenIds: Set<String>): Int {
+        if (libraryId.isBlank()) return 0
+        val db = helper.openWritableSafe() ?: return 0
+        var deleted = 0
+        try {
+            db.beginTransaction()
+            try {
+                if (seenIds.isEmpty()) {
+                    deleted = db.delete("items", "account_key=? AND library_id=?", arrayOf(accountKey, libraryId))
+                } else {
+                    val chunks = seenIds.chunked(500)
+                    val clauses = StringBuilder()
+                    val args = mutableListOf<String>()
+                    for (chunk in chunks) {
+                        if (clauses.isNotEmpty()) clauses.append(',')
+                        clauses.append(chunk.joinToString(",") { "?" })
+                        args.addAll(chunk)
+                    }
+                    args.add(0, accountKey)
+                    args.add(1, libraryId)
+                    deleted = db.delete(
+                        "items",
+                        "account_key=? AND library_id=? AND item_id NOT IN (${clauses})",
+                        args.toTypedArray()
+                    )
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "pruneStaleLibraryItems failed: ${e.message.orEmpty()}")
+        }
+        return deleted
+    }
+
     fun getItems(
         accountKey: String,
         parentId: String?,
@@ -651,7 +691,7 @@ class LauncherRepository(context: Context, private val artworkStore: ArtworkStor
         val out = JSONArray()
         val db = helper.openWritableSafe() ?: return out
         try {
-            db.rawQuery("SELECT id, account_key, server_id, user_id, item_id, action, endpoint, payload, position_ticks, runtime_ticks, attempts, last_error FROM pending_playback WHERE account_key=? ORDER BY id ASC LIMIT ?",
+            db.rawQuery("SELECT id, account_key, server_id, user_id, item_id, action, endpoint, payload, position_ticks, runtime_ticks, attempts, last_error FROM pending_playback WHERE account_key=? AND attempts < 10 AND item_id NOT LIKE 'local:%' ORDER BY id ASC LIMIT ?",
                 arrayOf(accountKey, limit.toString())).use { c ->
                 while (c.moveToNext()) {
                     out.put(JSONObject()
@@ -723,6 +763,14 @@ class LauncherRepository(context: Context, private val artworkStore: ArtworkStor
             db.execSQL("UPDATE pending_playback SET attempts=attempts+1, last_attempt_at=?, last_error=? WHERE id=?",
                 arrayOf(System.currentTimeMillis().toString(), error.take(300), id.toString()))
         } catch (_: Exception) { }
+    }
+
+    /** Purges legacy local-file rows that can never be acknowledged by Emby. */
+    fun discardLocalPendingPlayback(): Int {
+        val db = helper.openWritableSafe() ?: return 0
+        return try {
+            db.delete("pending_playback", "item_id LIKE 'local:%'", null)
+        } catch (_: Exception) { 0 }
     }
 
     // ------------------------------------------------------- local directories

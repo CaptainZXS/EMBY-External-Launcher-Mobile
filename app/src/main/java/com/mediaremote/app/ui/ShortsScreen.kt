@@ -2146,7 +2146,7 @@ private fun ShortsLandscapeSortTab(
                             imageVector = if (selected) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.Sort,
                             contentDescription = null,
                             tint = if (selected) EmbyDesign.colors.accentBright
-                            else Color.White.copy(alpha = 0.35f),
+                            else Color.White.copy(alpha = 0.55f),
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(8.dp))
@@ -2174,16 +2174,21 @@ private fun ShortsPlaylistDialog(
 ) {
     var newName by remember(picker.itemId) { mutableStateOf("") }
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xB3000000))
-            .clickable(role = Role.Button, onClick = onDismiss)
-            .semantics {
-                contentDescription = "Dismiss playlist picker"
-                role = Role.Button
-            },
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
+        // Scrim is a separate sibling so its semantics never merge with the
+        // dialog controls inside TalkBack traversal.
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(Color(0xB3000000))
+                .clickable(role = Role.Button, onClick = onDismiss)
+                .semantics {
+                    contentDescription = "Dismiss playlist picker"
+                    role = Role.Button
+                }
+        )
         GlassSurface(
             modifier = Modifier
                 .widthIn(max = 400.dp)

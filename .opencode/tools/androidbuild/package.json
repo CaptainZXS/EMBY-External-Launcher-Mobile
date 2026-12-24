@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "@asjackson/androidbuild-mcp": "^0.1.1"
+  }
+}

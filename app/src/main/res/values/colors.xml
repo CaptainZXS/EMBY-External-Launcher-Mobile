@@ -11,6 +11,6 @@
     <color name="emby_accent_bright">#77D46F</color>
     <color name="emby_text_primary">#F2F5F7</color>
     <color name="emby_text_secondary">#AFBAC5</color>
-    <color name="emby_text_muted">#7A8794</color>
+    <color name="emby_text_muted">#8A97A4</color>
     <color name="emby_error">#FF6B6B</color>
 </resources>

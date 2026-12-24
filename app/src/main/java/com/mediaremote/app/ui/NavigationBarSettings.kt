@@ -160,7 +160,6 @@ fun NavigationBarSettingsContent(
             EmbyChip(
                 label = "${NavCustomizationRules.enabledCount(state.entries)} / ${NavCustomizationRules.MAX_ENABLED} shown",
                 selected = false,
-                onClick = {},
                 enabled = false
             )
         }

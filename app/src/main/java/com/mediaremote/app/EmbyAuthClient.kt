@@ -229,6 +229,9 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
         body: String?
     ): EmbyHttpResult {
         if (job.cancelled.get()) return cancelledResult()
+        val original = try { URL(urlString) } catch (_: Exception) {
+            return EmbyHttpResult(0, "", "INVALID_SERVER", invalidServerMessage())
+        }
         var connection: HttpURLConnection? = null
         var currentUrl = urlString
         try {
@@ -278,9 +281,13 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
                             "The Emby server returned an unexpected redirect (HTTP $status).")
                     }
                     val next = URL(url, location)
-                    // Never downgrade HTTPS to cleartext or redirect credentials to another host.
-                    if (!next.host.equals(url.host, ignoreCase = true) ||
-                        (url.protocol == "https" && next.protocol != "https")) {
+                    // Never redirect credentials to a different origin (scheme,
+                    // host, port) or a URL embedding userinfo.
+                    val sameOrigin = next.protocol.equals(original.protocol, ignoreCase = true) &&
+                        next.host.equals(original.host, ignoreCase = true) &&
+                        next.port == original.port &&
+                        next.userInfo.isNullOrEmpty()
+                    if (!sameOrigin) {
                         return EmbyHttpResult(status, "", "EMBY_SERVER_ERROR",
                             "The Emby server redirected to an unexpected address.")
                     }
@@ -288,7 +295,12 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
                     continue
                 }
                 val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-                val text = stream?.use { readLimited(it, MAX_RESPONSE_BYTES) } ?: ""
+                val text = try {
+                    stream?.use { readLimited(it, MAX_RESPONSE_BYTES) } ?: ""
+                } catch (_: ResponseTooLargeException) {
+                    return EmbyHttpResult(0, "", "RESPONSE_TOO_LARGE",
+                        "The Emby server returned a response that is too large to process.")
+                }
                 return EmbyHttpResult(status, text)
             }
             return EmbyHttpResult(0, "", "EMBY_SERVER_ERROR", "Too many redirects from the Emby server.")
@@ -325,6 +337,8 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
 
     private fun cancelledResult() = EmbyHttpResult(0, "", "CANCELLED", "Sign-in was cancelled.")
 
+    private class ResponseTooLargeException : Exception("Response exceeded limit")
+
     private fun readLimited(input: InputStream, limit: Int): String {
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
@@ -333,7 +347,7 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
             val read = input.read(buffer)
             if (read < 0) break
             total += read
-            if (total > limit) break
+            if (total > limit) throw ResponseTooLargeException()
             out.write(buffer, 0, read)
         }
         return String(out.toByteArray(), Charsets.UTF_8)

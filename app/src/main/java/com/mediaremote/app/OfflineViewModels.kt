@@ -7,7 +7,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -69,6 +72,9 @@ class OfflineStorageViewModel(private val container: AppContainer) : ViewModel()
 
     init { refresh() }
 
+    /** Serializes mutating local-storage operations so concurrent snapshots never clobber busy/message. */
+    private val mutationMutex = Mutex()
+
     private fun accountKey(): String {
         val session = container.sessionStore.activeSession()
         return if (session != null && session.serverId.isNotBlank() && session.userId.isNotBlank()) {
@@ -78,8 +84,10 @@ class OfflineStorageViewModel(private val container: AppContainer) : ViewModel()
 
     fun refresh() {
         viewModelScope.launch {
-            val snapshot = withContext(Dispatchers.IO) { buildSnapshot() }
-            _state.value = snapshot
+            mutationMutex.withLock {
+                val snapshot = withContext(Dispatchers.IO) { buildSnapshot() }
+                _state.update { snapshot }
+            }
         }
     }
 
@@ -140,7 +148,8 @@ class OfflineStorageViewModel(private val container: AppContainer) : ViewModel()
 
     fun addDirectory(context: android.content.Context, treeUri: Uri, displayName: String, replaceUri: String? = null) {
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, message = "Indexing folder…")
+            mutationMutex.withLock {
+            _state.update { it.copy(busy = true, message = "Indexing folder…") }
             val snapshot = withContext(Dispatchers.IO) {
                 try {
                     try {
@@ -164,13 +173,15 @@ class OfflineStorageViewModel(private val container: AppContainer) : ViewModel()
                 } catch (_: Exception) { }
                 buildSnapshot().copy(message = "Folder added and indexed.")
             }
-            _state.value = snapshot
+            _state.update { snapshot }
+            }
         }
     }
 
     fun removeDirectory(context: android.content.Context, treeUri: String) {
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, message = "Removing folder…")
+            mutationMutex.withLock {
+            _state.update { it.copy(busy = true, message = "Removing folder…") }
             val snapshot = withContext(Dispatchers.IO) {
                 repository.removeLocalDirectory(treeUri)
                 try {
@@ -182,14 +193,16 @@ class OfflineStorageViewModel(private val container: AppContainer) : ViewModel()
                 } catch (_: Exception) { }
                 buildSnapshot().copy(message = "Folder removed.")
             }
-            _state.value = snapshot
+            _state.update { snapshot }
+            }
         }
     }
 
     fun rescan() {
         if (_state.value.busy) return
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, message = "Rescanning folders…")
+            mutationMutex.withLock {
+            _state.update { it.copy(busy = true, message = "Rescanning folders…") }
             val snapshot = withContext(Dispatchers.IO) {
                 try {
                     val key = accountKey()
@@ -201,7 +214,8 @@ class OfflineStorageViewModel(private val container: AppContainer) : ViewModel()
                 } catch (_: Exception) { }
                 buildSnapshot().copy(message = "Rescan complete.")
             }
-            _state.value = snapshot
+            _state.update { snapshot }
+            }
         }
     }
 
@@ -216,7 +230,7 @@ class OfflineStorageViewModel(private val container: AppContainer) : ViewModel()
         }
     }
 
-    fun clearMessage() { _state.value = _state.value.copy(message = "") }
+    fun clearMessage() { _state.update { it.copy(message = "") } }
 }
 
 data class OfflineLibraryUiState(
@@ -236,6 +250,9 @@ class OfflineLibraryViewModel(private val container: AppContainer) : ViewModel()
     val state: StateFlow<OfflineLibraryUiState> = _state.asStateFlow()
 
     init { refresh() }
+
+    /** Serializes mutating local-storage operations so concurrent snapshots never clobber busy/message. */
+    private val mutationMutex = Mutex()
 
     private fun accountKey(): String {
         val session = container.sessionStore.activeSession()

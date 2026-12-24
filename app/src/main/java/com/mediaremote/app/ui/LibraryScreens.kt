@@ -342,7 +342,8 @@ fun LibraryRouteScreen(
     onOpenDetails: (String) -> Unit,
     parentId: String = "",
     onOpenFolder: (String, String, String, String) -> Unit,
-    onNavigateBack: (() -> Unit)? = null
+    onNavigateBack: (() -> Unit)? = null,
+    canNavigateBack: Boolean = false
 ) {
     if (collectionType.equals("music", true)) {
         MusicBrowserScreen(
@@ -360,7 +361,8 @@ fun LibraryRouteScreen(
             onOpenDetails = onOpenDetails,
             initialParentId = parentId,
             onOpenFolder = onOpenFolder,
-            onNavigateBack = onNavigateBack
+            onNavigateBack = onNavigateBack,
+            canNavigateBack = canNavigateBack
         )
     }
 }
@@ -378,7 +380,8 @@ fun LibraryBrowserScreen(
     onOpenDetails: (String) -> Unit,
     initialParentId: String = "",
     onOpenFolder: ((String, String, String, String) -> Unit)? = null,
-    onNavigateBack: (() -> Unit)? = null
+    onNavigateBack: (() -> Unit)? = null,
+    canNavigateBack: Boolean = false
 ) {
     val viewModel = appViewModel(key = "library-$viewId-$collectionType-$initialParentId") {
         LibraryViewModel(
@@ -397,10 +400,10 @@ fun LibraryBrowserScreen(
 
     // Nested folders are real NavController destinations when the host wires
     // onOpenFolder; the ViewModel stack remains only as a legacy fallback.
-    if (onNavigateBack != null) {
-        BackHandler(enabled = state.stack.size > 1) { onNavigateBack() }
-    } else {
-        BackHandler(enabled = state.stack.size > 1) { viewModel.navigateBack() }
+    val hostCanGoBack = onNavigateBack != null && canNavigateBack
+    val legacyCanGoBack = onNavigateBack == null && state.stack.size > 1
+    BackHandler(enabled = hostCanGoBack || legacyCanGoBack) {
+        if (hostCanGoBack) onNavigateBack!!() else viewModel.navigateBack()
     }
     OnLifecycleResume { viewModel.refresh() }
 
@@ -416,8 +419,9 @@ fun LibraryBrowserScreen(
         LibraryContextToolbar(
             state = state,
             sortOptions = viewModel.sorts,
+            showBack = hostCanGoBack || legacyCanGoBack,
             onBack = {
-                if (onNavigateBack != null && state.stack.size > 1) onNavigateBack()
+                if (hostCanGoBack) onNavigateBack!!()
                 else viewModel.navigateBack()
             },
             onSearchToggle = { viewModel.setSearchActive(!state.searchActive) },
@@ -584,6 +588,7 @@ fun LibraryBrowserScreen(
 private fun LibraryContextToolbar(
     state: LibraryUiState,
     sortOptions: List<SortOption>,
+    showBack: Boolean,
     onBack: () -> Unit,
     onSearchToggle: () -> Unit,
     onSearchQuery: (String) -> Unit,
@@ -615,7 +620,7 @@ private fun LibraryContextToolbar(
                 .padding(start = 6.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (state.stack.size > 1) {
+            if (showBack) {
                 EmbyIconButton(
                     icon = Icons.Rounded.ArrowBack,
                     contentDescription = "Back to parent folder",

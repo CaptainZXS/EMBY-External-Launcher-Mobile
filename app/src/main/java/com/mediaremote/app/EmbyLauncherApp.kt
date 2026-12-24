@@ -12,6 +12,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import com.mediaremote.app.remote.controller.RemoteSessionController
+import com.mediaremote.app.remote.data.RemoteSecureStore
+import com.mediaremote.app.remote.data.RemoteSettingsStore
 import kotlin.math.roundToInt
 
 /** Application subclass owning the process-wide, dependency-injected services. */
@@ -45,6 +48,17 @@ class AppContainer(context: Context) {
 
     val deviceName: String = deviceDisplayName()
     val deviceId: String
+
+    // Remote controller graph: process-scoped so a rotation or temporary
+    // backgrounding never drops an authenticated session or held-input state.
+    val remoteSecureStore = RemoteSecureStore(applicationContext)
+    val remoteSettingsStore = RemoteSettingsStore(applicationContext)
+    val remoteController = RemoteSessionController(
+        secureStore = remoteSecureStore,
+        settingsStore = remoteSettingsStore,
+        deviceName = deviceName,
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    )
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

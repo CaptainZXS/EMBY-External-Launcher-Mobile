@@ -53,28 +53,6 @@ class DiscoveryClient {
         dedupe to result
     }
 
-    fun discoverRemoteReceivers(): List<JSONObject> = receiveScan(
-        port = REMOTE_DISCOVERY_PORT,
-        probe = "who is EmbyLauncherRemote?".toByteArray(Charsets.UTF_8),
-        scanBudgetMs = REMOTE_SCAN_BUDGET_MS,
-        probeOffsetsMs = REMOTE_PROBE_OFFSETS_MS,
-        receiveTimeoutMs = 220,
-        bufferSize = 4096
-    ) { text, sourceIp ->
-        val obj = try { JSONObject(text) } catch (_: Exception) { return@receiveScan null }
-        if (obj.optString("service") != SERVICE_REMOTE) return@receiveScan null
-        val serverPort = obj.optInt("port", REMOTE_DISCOVERY_PORT).let { if (it in 1..65535) it else REMOTE_DISCOVERY_PORT }
-        val id = obj.optString("id", "$sourceIp:$serverPort").ifBlank { "$sourceIp:$serverPort" }
-        val result = JSONObject()
-            .put("id", id)
-            .put("name", obj.optString("name", sourceIp))
-            .put("host", sourceIp)
-            .put("port", serverPort)
-            .put("version", obj.optString("version", ""))
-            .put("url", "http://$sourceIp:$serverPort")
-        id to result
-    }
-
     /**
      * Shared UDP scan loop. Probes are sent at each offset while responses are
      * collected until the scan budget expires. Transient receive errors (for
@@ -209,17 +187,11 @@ class DiscoveryClient {
     }
 
     companion object {
-        const val SERVICE_REMOTE = "emby-launcher-remote"
-
         private const val EMBY_DISCOVERY_PORT = 7359
-        private const val REMOTE_DISCOVERY_PORT = 8765
 
         // Repeated probes + a longer listening window tolerate delayed replies.
         private const val EMBY_SCAN_BUDGET_MS = 2_600L
         private val EMBY_PROBE_OFFSETS_MS = longArrayOf(0L, 350L, 800L, 1300L, 1800L)
-
-        private const val REMOTE_SCAN_BUDGET_MS = 2_600L
-        private val REMOTE_PROBE_OFFSETS_MS = longArrayOf(0L, 450L, 1000L, 1600L)
 
         /** After the first response, keep listening briefly for other servers. */
         private const val FIRST_RESULT_GRACE_MS = 600L

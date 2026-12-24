@@ -212,7 +212,7 @@ fun SettingsScreen(
                         onClick = { showSignOutDialog = true },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, Color(0xFF4A2A2E)),
+                        border = BorderStroke(1.dp, EmbyDesign.colors.error.copy(alpha = 0.65f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = LauncherColors.Error)
                     ) {
                         Text("Log out")

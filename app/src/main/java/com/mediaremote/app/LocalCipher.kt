@@ -3,6 +3,7 @@ package com.mediaremote.app
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.security.InvalidKeyException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -32,8 +33,10 @@ object LocalCipher {
             cipher.init(Cipher.ENCRYPT_MODE, key())
             val combined = cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
             PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
-        } catch (_: Exception) {
-            // Key may have been invalidated (e.g. device credential reset).
+        } catch (e: InvalidKeyException) {
+            // Only a genuinely invalidated key (e.g. device credential reset)
+            // may be recreated. Generic/transient failures must never delete the
+            // active key, which would make all previously encrypted rows unreadable.
             try {
                 deleteKey()
                 val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -43,6 +46,8 @@ object LocalCipher {
             } catch (_: Exception) {
                 ""
             }
+        } catch (_: Exception) {
+            ""
         }
     }
 

@@ -691,7 +691,6 @@ fun GenreChip(text: String, modifier: Modifier = Modifier) {
     EmbyChip(
         label = text,
         selected = false,
-        onClick = {},
         modifier = modifier
     )
 }

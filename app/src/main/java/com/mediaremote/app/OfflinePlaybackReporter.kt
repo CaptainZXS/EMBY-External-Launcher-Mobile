@@ -30,6 +30,11 @@ object OfflinePlaybackReporter {
         positionTicks: Long,
         runtimeTicks: Long
     ): OfflinePlaybackResult {
+        // Local/offline files have no Emby item identity and must never enter the
+        // server playback-report queue (they are rejected by Emby and retried forever).
+        if (itemId.startsWith("local:")) {
+            return OfflinePlaybackResult(-1L, true, "LOCAL_MEDIA_NOT_REPORTED")
+        }
         val container = app.container
         val repository = container.launcherRepository
         val serverId = session?.serverId ?: container.sessionStore.activeSession()?.serverId.orEmpty()

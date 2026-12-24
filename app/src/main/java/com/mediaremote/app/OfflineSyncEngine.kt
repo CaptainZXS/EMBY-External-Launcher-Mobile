@@ -108,6 +108,8 @@ class OfflineSyncEngine(
             try {
                 var start = 0
                 var pages = 0
+                var complete = false
+                val seenIds = mutableSetOf<String>()
                 while (pages < MAX_PAGES_PER_LIBRARY) {
                     val path = "/Users/${enc(session.userId)}/Items" +
                         "?ParentId=${enc(libraryId)}&Recursive=true&SortBy=SortName&Limit=$PAGE_SIZE&StartIndex=$start" +
@@ -116,15 +118,26 @@ class OfflineSyncEngine(
                     if (res.status !in 200..299) break
                     val body = JSONObject(res.body)
                     val items = body.optJSONArray("Items") ?: break
-                    if (items.length() == 0) break
+                    if (items.length() == 0) {
+                        complete = true
+                        break
+                    }
+                    for (k in 0 until items.length()) {
+                        val id = items.optJSONObject(k)?.optString("Id").orEmpty()
+                        if (id.isNotBlank()) seenIds += id
+                    }
                     repository.saveItems(accountKey, session.serverId, session.userId, items, null, libraryId)
                     saved += items.length()
                     start += items.length()
                     pages++
                     val total = body.optInt("TotalRecordCount", 0)
-                    if (total <= 0 || start >= total) break
+                    if (total <= 0 || start >= total) {
+                        complete = true
+                        break
+                    }
                 }
-                if (pages < MAX_PAGES_PER_LIBRARY) {
+                if (complete) {
+                    repository.pruneStaleLibraryItems(accountKey, libraryId, seenIds)
                     repository.setMeta("library_sync_complete:$accountKey:$libraryId", "1")
                 }
             } catch (e: Exception) {
@@ -140,6 +153,7 @@ class OfflineSyncEngine(
      */
     fun flushPendingPlayback(session: EmbySession, job: EmbyApiJob = EmbyApiJob()): Int {
         val accountKey = accountKey(session)
+        repository.discardLocalPendingPlayback()
         val pending = repository.pendingPlayback(accountKey, 100)
         var acknowledged = 0
         for (i in 0 until pending.length()) {

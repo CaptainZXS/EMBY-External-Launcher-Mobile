@@ -24,7 +24,7 @@ class DesignEngineTest {
         assertEquals(Color(0xFF10161C), colors.surface)
         assertEquals(Color(0xFFF2F5F7), colors.textPrimary)
         assertEquals(Color(0xFFAFBAC5), colors.textSecondary)
-        assertEquals(Color(0xFF7A8794), colors.textMuted)
+        assertEquals(Color(0xFF8A97A4), colors.textMuted)
         // Legacy aliases must resolve to the same single source of truth.
         assertEquals(colors.accent, LauncherColors.Accent)
         assertEquals(colors.background, LauncherColors.Background)

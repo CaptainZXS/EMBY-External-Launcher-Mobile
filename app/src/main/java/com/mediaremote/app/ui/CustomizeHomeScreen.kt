@@ -38,6 +38,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -218,10 +221,23 @@ private fun ReorderableSectionRow(
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val index = entries.indexOfFirst { it.id == entry.id }
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(EmbyDesign.sizes.minTouchTarget)
                     .clip(RoundedCornerShape(10.dp))
+                    .semantics {
+                        if (index >= 0) {
+                            customActions = listOfNotNull(
+                                if (index > 0) CustomAccessibilityAction("Move ${entry.title} up") {
+                                    currentOnMove(index, index - 1); true
+                                } else null,
+                                if (index < entries.lastIndex) CustomAccessibilityAction("Move ${entry.title} down") {
+                                    currentOnMove(index, index + 1); true
+                                } else null
+                            )
+                        }
+                    }
                     .pointerInput(Unit) {
                         detectDragGestures(
                             onDragStart = {

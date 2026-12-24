@@ -32,8 +32,10 @@ class OfflineEngineJobService : JobService() {
             } catch (e: Exception) {
                 Log.w(TAG, "Background offline sync job failed: ${e.message.orEmpty()}")
             } finally {
-                schedule(this)
+                // Finish the executing job before rescheduling: getPendingJob()
+                // still reports the active job until jobFinished() completes.
                 jobFinished(params, false)
+                schedule(this)
             }
         }.apply { name = "EmbyOfflineBackground"; start() }
         return true

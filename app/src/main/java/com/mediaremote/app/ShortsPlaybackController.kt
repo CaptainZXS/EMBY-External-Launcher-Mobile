@@ -103,7 +103,7 @@ class ShortsPlaybackController(
     private var generation = 0
 
     private val infoCache = LinkedHashMap<String, PlaybackInfoResult>()
-    private val prefetchJobs = mutableMapOf<String, Job>()
+    private val prefetchJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
 
     /**
      * Invoked when the active Short reaches its end. Return true when the feed
@@ -487,7 +487,7 @@ class ShortsPlaybackController(
     /** Prefetch PlaybackInfo for the next Short (metadata only, no playback session). */
     fun prefetch(itemId: String) {
         if (itemId.isBlank() || itemId == currentEntry?.item?.id) return
-        if (infoCache.containsKey(itemId) || prefetchJobs[itemId]?.isActive == true) return
+        if (synchronized(infoCache) { infoCache.containsKey(itemId) } || prefetchJobs[itemId]?.isActive == true) return
         val job = scope.launch {
             try {
                 val result = repository.getPlaybackInfo(

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "androidbuild": {
+        "type": "local",
+        "command": [
+          "node",
+          ".opencode/tools/androidbuild/node_modules/@asjackson/androidbuild-mcp/dist/index.js"
+        ],
+        "cwd": ".",
+        "environment": {
+          "JAVA_HOME": "C:\\Users\\DELL\\Tools\\jdk21\\jdk-21.0.13.1+2",
+          "PATH": "{env:PATH};C:\\Users\\DELL\\Tools\\gradle-8.13\\bin;C:\\Users\\DELL\\Tools\\jdk21\\jdk-21.0.13.1+2\\bin"
+        },
+        "protocol": "legacy",
+        "timeout": {
+          "startup": 45000,
+          "catalog": 30000,
+          "execution": 600000
+        }
+      },
+      "figma": {
+        "type": "remote",
+        "url": "https://mcp.figma.com/mcp"
+      },
+      "github": {
+        "type": "remote",
+        "url": "https://api.githubcopilot.com/mcp/"
+      }
+    }
+  }
+}

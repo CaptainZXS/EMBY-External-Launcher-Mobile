@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -373,7 +374,7 @@ private fun HomeLoadingSkeleton(
     bottomInset: Dp,
     wide: Boolean
 ) {
-    val pulse by rememberInfiniteTransition(label = "homeSkeleton").animateFloat(
+    val animatedPulse by rememberInfiniteTransition(label = "homeSkeleton").animateFloat(
         initialValue = 0.40f,
         targetValue = 0.78f,
         animationSpec = infiniteRepeatable(
@@ -382,7 +383,19 @@ private fun HomeLoadingSkeleton(
         ),
         label = "homeSkeletonPulse"
     )
-    val placeholder = EmbyDesign.colors.surfaceElevated.copy(alpha = pulse)
+    val context = LocalContext.current
+    val reduceMotion = remember(context) {
+        try {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        } catch (_: Exception) { false }
+    }
+    val placeholder = EmbyDesign.colors.surfaceElevated.copy(
+        alpha = if (reduceMotion) 0.55f else animatedPulse
+    )
     val posterWidth = artwork.size.posterWidthDp.dp
 
     LazyColumn(
