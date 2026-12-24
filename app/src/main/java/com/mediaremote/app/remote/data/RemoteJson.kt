@@ -95,37 +95,73 @@ object RemoteJson {
         )
     }
 
-    /** Parses either the direct pairing-info object or the /api/pairing-info envelope. */
+    /**
+     * Parses either the direct pairing-info object (the QR payload) or the
+     * /api/pairing-info envelope `{"ok":true,"pairing":{...}}`.
+     *
+     * .NET serializes `RemotePairingInfo` with PascalCase names while the docs
+     * use camelCase, so all lookups are case-insensitive. Missing service or
+     * address information is rejected instead of being treated as a valid code.
+     */
     fun parsePairingInfo(json: String): RemotePairingInfo? {
         val root = asObject(json) ?: return null
         // /api/pairing-info wraps the structured payload as {"ok":true,"pairing":{...}},
         // while the QR code contains the structured payload directly.
-        val envelopePairing = if (field(root, "service") == null) field(root, "pairing") else null
-        val obj = if (envelopePairing != null && envelopePairing.isJsonObject) {
-            envelopePairing.asJsonObject
-        } else root
-        if (text(obj, "service").let { it.isNotEmpty() && it != RemoteProtocol.SERVICE }) return null
-        val port = int(obj, "port", RemoteProtocol.DEFAULT_PORT).takeIf { it in 1..65535 }
-            ?: RemoteProtocol.DEFAULT_PORT
+        val rootService = nullableText(root, "service")?.trim().orEmpty()
+        val rootPairingObj = nullableObject(root, "pairing")
+        val obj = if (rootService.isEmpty() && rootPairingObj != null) rootPairingObj else root
+        val service = text(obj, "service").trim()
+        if (service.isNotEmpty() && service != RemoteProtocol.SERVICE) return null
+        if (service.isEmpty() && field(obj, "address") == null && field(obj, "url") == null) return null
+
+        val rawUrl = text(obj, "url").trim()
+        val urlParts = RemotePairingInfo.parseUrlAuthority(rawUrl)
+        val rawScheme = text(obj, "scheme").trim().lowercase()
+        val urlScheme = urlParts?.scheme?.lowercase()
+        val addressText = text(obj, "address").trim()
+            .ifBlank { urlParts?.host.orEmpty() }
+            .ifBlank { stringList(obj, "lanAddresses").firstOrNull().orEmpty() }
+        val resolvedHost = RemotePairingInfo.sanitizeHost(addressText)
+        if (resolvedHost.isBlank()) return null
+
+        val rawPort = int(obj, "port", 0)
+        if (field(obj, "port") != null && rawPort !in 1..65535) return null
+        val explicitPort = rawPort.takeIf { it in 1..65535 }
+        val port = explicitPort ?: urlParts?.port ?: RemoteProtocol.DEFAULT_PORT
+        val tls = bool(obj, "tls") ||
+            rawScheme == "https" || rawScheme == "wss" ||
+            urlScheme == "https" || urlScheme == "wss"
+        val scheme = when {
+            rawScheme == "https" || rawScheme == "wss" -> "https"
+            rawScheme == "http" || rawScheme == "ws" -> "http"
+            tls -> "https"
+            else -> "http"
+        }
         val pairingObj = nullableObject(obj, "pairing")
         val pairing = RemotePairing(
-            pin = text(pairingObj, "pin"),
+            pin = text(pairingObj, "pin").trim(),
             pinRegenerable = bool(pairingObj, "pinRegenerable", default = true),
             instructions = text(pairingObj, "instructions")
         )
+        val fingerprint = nullableText(obj, "certificateFingerprint")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
         return RemotePairingInfo(
             protocol = int(obj, "protocol", RemoteProtocol.PROTOCOL_VERSION),
-            service = text(obj, "service").ifBlank { RemoteProtocol.SERVICE },
+            service = service.ifBlank { RemoteProtocol.SERVICE },
             version = text(obj, "version"),
             id = text(obj, "id"),
             name = text(obj, "name"),
-            address = text(obj, "address"),
+            address = resolvedHost,
             port = port,
-            scheme = text(obj, "scheme").ifBlank { "http" },
-            url = text(obj, "url"),
-            tls = bool(obj, "tls") || text(obj, "scheme").equals("https", ignoreCase = true),
-            certificateFingerprint = nullableText(obj, "certificateFingerprint"),
-            authModes = stringList(obj, "authModes").ifEmpty { stringList(obj, "auth") },
+            scheme = scheme,
+            url = rawUrl.ifBlank { "$scheme://${RemoteProtocol.formatHost(resolvedHost)}:$port" },
+            tls = tls,
+            certificateFingerprint = fingerprint,
+            authModes = (stringList(obj, "authModes").ifEmpty { stringList(obj, "auth") })
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .distinct(),
             pairing = pairing,
             lanAddresses = stringList(obj, "lanAddresses")
         )

@@ -130,7 +130,7 @@ data class RemoteConnectionTarget(
             RemoteConnectionTarget(
                 host = info.effectiveHost,
                 port = info.effectivePort,
-                tls = info.tls,
+                tls = info.tls || info.effectiveScheme == "https",
                 pin = pin.ifBlank { info.pairing.pin },
                 expectedFingerprint = info.certificateFingerprint,
                 displayName = info.name,
@@ -172,6 +172,7 @@ class RemoteSessionController(
     private var generation = 0
     private var sequence = 0
     private var manualDisconnect = false
+    private var activeIsReconnect = false
     private var activeTarget: RemoteConnectionTarget? = null
     private var authAttempt: RemoteAuthRequest? = null
     private var pendingAuthMethod: RemoteAuthMethod? = null
@@ -195,6 +196,12 @@ class RemoteSessionController(
     /** Restores the last saved receiver and auto-connects when credentials exist. */
     fun start() {
         refreshSavedState()
+        val status = _state.value.status
+        if (status == RemoteStatus.CONNECTED || status == RemoteStatus.CONNECTING ||
+            status == RemoteStatus.AUTHENTICATING || status == RemoteStatus.RECONNECTING
+        ) {
+            return
+        }
         val saved = secureStore.loadLastConnection() ?: return
         val target = RemoteConnectionTarget(
             host = saved.host,
@@ -219,8 +226,10 @@ class RemoteSessionController(
             return
         }
         val saved = secureStore.loadConnection(host, target.port)
-        // An explicitly entered PIN always wins over a stale saved token.
-        val preferPin = target.pin.isNotBlank() && target.token.isBlank()
+        // An explicitly entered PIN always wins over a stale saved token unless
+        // the receiver explicitly advertises that PIN auth is disabled.
+        val pinAllowed = target.authModes.isEmpty() || target.authModes.any { it.equals("pin", ignoreCase = true) }
+        val preferPin = target.pin.isNotBlank() && target.token.isBlank() && pinAllowed
         val merged = target.copy(
             pin = target.pin.ifBlank { saved?.pin.orEmpty() },
             token = if (preferPin) "" else target.token.ifBlank { saved?.token.orEmpty() },
@@ -235,11 +244,12 @@ class RemoteSessionController(
 
     private fun launchConnection(target: RemoteConnectionTarget, isReconnect: Boolean) {
         val myGen = ++generation
+        activeIsReconnect = isReconnect
         cancelConnectionJobs()
         _state.value = _state.value.copy(
             status = if (isReconnect) RemoteStatus.RECONNECTING else RemoteStatus.CONNECTING,
             serverName = target.displayName.ifBlank { target.host },
-            serverAddress = "${target.host}:${target.port}",
+            serverAddress = "${RemoteProtocol.formatHost(target.host)}:${target.port}",
             tls = target.tls,
             lastError = null,
             lastErrorCode = null,
@@ -260,15 +270,9 @@ class RemoteSessionController(
                 if (target.tls) {
                     val trusted = secureStore.trustedFingerprint(target.connectionKey)
                     val expected = target.expectedFingerprint?.let { RemoteTlsTrust.normalizeFingerprint(it) }
-                    if (trusted != null && expected != null &&
+                    val expectedConflict = trusted != null && expected != null &&
                         !RemoteTlsTrust.fingerprintsEqual(trusted, expected)
-                    ) {
-                        fail(RemoteProtocol.TOFU_REQUIRED,
-                            "The saved receiver certificate does not match the scanned QR fingerprint.")
-                        return@withLock
-                    }
-                    val known = trusted
-                    if (known == null) {
+                    if (trusted == null || expectedConflict) {
                         val http = httpClientFactory(emptySet())
                         val info = http.fetchPairingInfo(target.baseUrl, target.expectedFingerprint)
                         val fingerprint = info.observedFingerprint ?: info.info?.certificateFingerprint
@@ -296,7 +300,11 @@ class RemoteSessionController(
                         _state.value = _state.value.copy(
                             status = RemoteStatus.ERROR,
                             lastErrorCode = RemoteProtocol.TOFU_REQUIRED,
-                            lastError = "Verify the receiver certificate fingerprint to continue.",
+                            lastError = if (expectedConflict) {
+                                "The saved receiver certificate changed. Verify the new fingerprint to continue."
+                            } else {
+                                "Verify the receiver certificate fingerprint to continue."
+                            },
                             pendingTofu = TofuRequest(
                                 host = target.host,
                                 port = target.port,
@@ -317,7 +325,28 @@ class RemoteSessionController(
                 val opened = transport.open(target.webSocketUrl, httpClient.webSocketClient())
                 if (myGen != generation) return@withLock
                 if (!opened) {
-                    scheduleReconnect(target)
+                    val detail = transport.lastOpenError()?.trim().orEmpty()
+                    val message = if (target.tls) {
+                        "Could not reach the PC securely at ${target.host}:${target.port}." +
+                            " Check the address, port, LAN access and certificate. " +
+                            "If the PC certificate changed, scan a fresh QR code." +
+                            " Enable LAN access in desktop Settings → Remote Controls if it is off." +
+                            detail.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    } else {
+                        "Could not reach the PC at ${target.host}:${target.port}." +
+                            " Check the address and port, that Remote Control is running on the PC, " +
+                            "and that LAN access is enabled in desktop Settings → Remote Controls." +
+                            detail.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    }
+                    if (isReconnect) {
+                        _state.value = _state.value.copy(
+                            lastErrorCode = "NETWORK_ERROR",
+                            lastError = message
+                        )
+                        scheduleReconnect(target)
+                    } else {
+                        fail("NETWORK_ERROR", message)
+                    }
                     return@withLock
                 }
                 startCollector(myGen, target)
@@ -325,7 +354,16 @@ class RemoteSessionController(
                 val hello = awaitHello(myGen)
                 if (myGen != generation) return@withLock
                 if (hello == null) {
-                    scheduleReconnect(target)
+                    if (_state.value.status == RemoteStatus.CONNECTING) {
+                        val message = "The receiver did not complete the WebSocket handshake." +
+                            " Check that the PC Remote Control receiver is running."
+                        if (isReconnect) {
+                            _state.value = _state.value.copy(lastErrorCode = "NETWORK_ERROR", lastError = message)
+                            scheduleReconnect(target)
+                        } else {
+                            fail("NETWORK_ERROR", message)
+                        }
+                    }
                     return@withLock
                 }
                 val modes = hello.authModes.ifEmpty { target.authModes }
@@ -338,10 +376,28 @@ class RemoteSessionController(
                         ?: target.displayName.ifBlank { target.host }
                 )
                 val request = chooseAuth(target, modes)
+                if (request == null) {
+                    collectorJob?.cancel()
+                    collectorJob = null
+                    transport.close()
+                    fail(
+                        RemoteErrorMessages.AUTH_FAILED,
+                        "This PC does not allow PIN pairing. Enable PIN pairing on the PC or scan a fresh QR code."
+                    )
+                    return@withLock
+                }
                 authAttempt = request
                 pendingAuthMethod = methodOf(request)
                 if (!sendJson(RemoteJson.auth(request))) {
-                    scheduleReconnect(target)
+                    if (isReconnect) {
+                        _state.value = _state.value.copy(
+                            lastErrorCode = "NETWORK_ERROR",
+                            lastError = "The connection to the PC closed before authentication."
+                        )
+                        scheduleReconnect(target)
+                    } else {
+                        fail("NETWORK_ERROR", "The connection to the PC closed before authentication.")
+                    }
                     return@withLock
                 }
                 // ready/error arrives via the collector; a 6s auth timeout is
@@ -363,10 +419,6 @@ class RemoteSessionController(
         ) {
             val event = eventChannel.receiveOrNull(200)
             if (event is RemoteServerEvent.Hello) return event.hello
-            if (event is RemoteServerEvent.Error) {
-                handleProtocolError(event.error, activeTarget ?: return null)
-                return null
-            }
         }
         return null
     }
@@ -374,23 +426,18 @@ class RemoteSessionController(
     private suspend fun awaitReady(myGen: Int): Boolean {
         val deadline = clock() + RemoteProtocol.WS_AUTH_TIMEOUT_MS
         while (clock() < deadline && myGen == generation && transport.isOpen) {
+            if (_state.value.status != RemoteStatus.AUTHENTICATING) return false
             val event = eventChannel.receiveOrNull(200)
             if (event is RemoteServerEvent.Ready) {
                 handleReady(event.ready)
                 return true
             }
-            if (event is RemoteServerEvent.Error) {
-                // Error already handled by collector; wait briefly for close.
-                delay(150)
-                return false
-            }
-            if (_state.value.status != RemoteStatus.AUTHENTICATING) return false
         }
         return false
     }
 
-    private fun chooseAuth(target: RemoteConnectionTarget, modes: List<String>): RemoteAuthRequest {
-        val canUse = { mode: String -> modes.isEmpty() || modes.contains(mode) }
+    private fun chooseAuth(target: RemoteConnectionTarget, modes: List<String>): RemoteAuthRequest? {
+        val canUse = { mode: String -> modes.isEmpty() || modes.any { it.equals(mode, ignoreCase = true) } }
         if (target.token.isNotBlank() && canUse(RemoteAuthMethod.TOKEN.wire)) {
             return RemoteAuthRequest(token = target.token, client = RemoteProtocol.CLIENT, deviceName = deviceName)
         }
@@ -406,7 +453,7 @@ class RemoteSessionController(
         if (target.pin.isNotBlank() && canUse(RemoteAuthMethod.PIN.wire)) {
             return RemoteAuthRequest(pin = target.pin, client = RemoteProtocol.CLIENT, deviceName = deviceName)
         }
-        return RemoteAuthRequest(pin = target.pin, client = RemoteProtocol.CLIENT, deviceName = deviceName)
+        return null
     }
 
     private fun methodOf(request: RemoteAuthRequest): RemoteAuthMethod = when {
@@ -420,8 +467,16 @@ class RemoteSessionController(
         collectorJob = scope.launch {
             transport.events.collect { event ->
                 if (myGen != generation) return@collect
-                eventChannel.trySend(event)
-                handleEvent(event, target)
+                when (event) {
+                    is RemoteServerEvent.Hello, is RemoteServerEvent.Ready -> {
+                        // Handshake messages are consumed exactly once by
+                        // awaitHello/awaitReady in launchConnection.
+                        val handshake = _state.value.status == RemoteStatus.CONNECTING ||
+                            _state.value.status == RemoteStatus.AUTHENTICATING
+                        if (handshake) eventChannel.trySend(event)
+                    }
+                    else -> handleEvent(event, target)
+                }
             }
         }
     }
@@ -438,7 +493,6 @@ class RemoteSessionController(
 
     private fun handleEvent(event: RemoteServerEvent, target: RemoteConnectionTarget) {
         when (event) {
-            is RemoteServerEvent.Ready -> handleReady(event.ready)
             is RemoteServerEvent.Status -> {
                 _state.value = _state.value.copy(
                     target = event.target ?: _state.value.target,
@@ -475,7 +529,7 @@ class RemoteSessionController(
                 }
             }
             is RemoteServerEvent.Error -> handleProtocolError(event.error, target)
-            is RemoteServerEvent.Hello, is RemoteServerEvent.Pong,
+            is RemoteServerEvent.Hello, is RemoteServerEvent.Ready, is RemoteServerEvent.Pong,
             is RemoteServerEvent.PlayerSettings, is RemoteServerEvent.PlayItemResult,
             is RemoteServerEvent.Unknown -> Unit
         }
@@ -483,17 +537,38 @@ class RemoteSessionController(
 
     private fun handleReady(ready: RemoteReady) {
         val target = activeTarget ?: return
+        val method = pendingAuthMethod
+        val resolvedAuthMode = ready.authMode.ifBlank { method?.wire.orEmpty() }
         authAttempt = null
         pendingAuthMethod = null
         cancelReconnect()
+        val existing = secureStore.loadConnection(target.host, target.port)
         val token = ready.token?.takeIf { it.isNotBlank() }
-        if (token != null) {
-            secureStore.updateToken(target.host, target.port, token, ready.expiresAt.orEmpty(),
-                ready.emby?.accessToken.orEmpty())
-        }
+            ?: if (resolvedAuthMode.equals("pin", ignoreCase = true)) {
+                null
+            } else {
+                existing?.token?.takeIf { it.isNotBlank() }
+            }
+        val pin = target.pin.trim().takeIf { it.isNotBlank() } ?: existing?.pin.orEmpty()
+        val embyToken = ready.emby?.accessToken?.takeIf { it.isNotBlank() } ?: existing?.embyAccessToken.orEmpty()
+        // Persist the full receiver metadata (TLS/scheme/auth mode) so saved
+        // session reconnect uses the exact transport that was authenticated.
+        secureStore.saveConnection(
+            RemoteStoredConnection(
+                host = target.host,
+                port = target.port,
+                tls = target.tls,
+                scheme = target.scheme,
+                authMode = resolvedAuthMode.ifBlank { existing?.authMode.orEmpty() },
+                token = token.orEmpty(),
+                pin = pin,
+                embyAccessToken = embyToken,
+                expiresAt = ready.expiresAt ?: existing?.expiresAt.orEmpty()
+            )
+        )
         _state.value = _state.value.copy(
             status = RemoteStatus.CONNECTED,
-            authMode = ready.authMode.ifBlank { _state.value.authMode },
+            authMode = resolvedAuthMode.ifBlank { _state.value.authMode },
             authModes = ready.authModes(),
             serverName = ready.launcher?.name?.ifBlank { ready.service }
                 ?: _state.value.serverName.ifBlank { target.displayName },
@@ -545,14 +620,30 @@ class RemoteSessionController(
                 notify(text, isError = true)
             }
             RemoteErrorMessages.RATE_LIMITED, RemoteErrorMessages.QUEUE_BUSY -> {
-                notify(text, isError = true)
-                if (_state.value.status != RemoteStatus.CONNECTED) scheduleReconnect(target)
+                if (_state.value.status == RemoteStatus.CONNECTED) {
+                    notify(text, isError = true)
+                } else {
+                    stopSession()
+                    fail(code, text)
+                }
             }
             "NETWORK_ERROR" -> {
-                // Transport dropped: clear held inputs immediately and reconnect.
+                // Transport dropped: clear held inputs immediately. Established
+                // sessions (and saved-session reconnects) reconnect with backoff;
+                // a fresh manual/QR attempt fails with a clear error instead.
+                val wasConnected = _state.value.status == RemoteStatus.CONNECTED
                 _state.value = _state.value.copy(isHoldingLeft = false, isHoldingRight = false)
                 stopSession()
-                if (!manualDisconnect) scheduleReconnect(target)
+                if (manualDisconnect) return
+                if (wasConnected || activeIsReconnect) {
+                    _state.value = _state.value.copy(
+                        lastErrorCode = "NETWORK_ERROR",
+                        lastError = text
+                    )
+                    scheduleReconnect(target)
+                } else {
+                    fail("NETWORK_ERROR", text)
+                }
             }
             RemoteErrorMessages.AUTH_REQUIRED -> {
                 stopSession()
@@ -691,16 +782,28 @@ class RemoteSessionController(
 
     /** Revokes the saved session on the receiver and disconnects cleanly. */
     fun logout() {
-        val target = activeTarget ?: return
-        val saved = secureStore.loadConnection(target.host, target.port)
-        val token = saved?.token?.takeIf { it.isNotBlank() }
-        if (token != null) {
-            scope.launch {
-                httpClient.postLogout(target.baseUrl, token)
+        val target = activeTarget ?: secureStore.loadLastConnection()?.let { saved ->
+            RemoteConnectionTarget(
+                host = saved.host,
+                port = saved.port,
+                tls = saved.tls,
+                pin = saved.pin,
+                token = saved.token,
+                displayName = savedServerName(saved)
+            )
+        }
+        if (target != null) {
+            val saved = secureStore.loadConnection(target.host, target.port)
+            val token = saved?.token?.takeIf { it.isNotBlank() }
+            if (token != null) {
+                scope.launch {
+                    httpClient.postLogout(target.baseUrl, token)
+                }
             }
         }
         secureStore.clearAll()
         disconnect()
+        activeTarget = null
         refreshSavedState()
     }
 
@@ -747,7 +850,16 @@ class RemoteSessionController(
             while (isActive && _state.value.status == RemoteStatus.CONNECTED) {
                 delay(RemoteProtocol.PING_INTERVAL_MS)
                 if (_state.value.status == RemoteStatus.CONNECTED) {
-                    if (!sendJson(RemoteJson.simple("ping"))) break
+                    if (!sendJson(RemoteJson.simple("ping"))) {
+                        val target = activeTarget ?: break
+                        handleProtocolError(
+                            com.mediaremote.app.remote.domain.RemoteError(
+                                "NETWORK_ERROR", "Connection to the PC was lost."
+                            ),
+                            target
+                        )
+                        break
+                    }
                 }
             }
         }

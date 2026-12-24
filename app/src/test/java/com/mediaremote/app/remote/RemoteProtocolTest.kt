@@ -60,9 +60,75 @@ class RemoteProtocolTest {
         assertEquals(listOf("emby", "token", "pin"), info.authModes)
         assertEquals(listOf("192.168.1.42"), info.lanAddresses)
         assertEquals("ws://192.168.1.42:8765/ws", info.webSocketUrl)
-        assertNotNull(RemoteJson.parsePairingInfo(info.toString().let { "{}" })) // null-safe on empty
+        assertNull(RemoteJson.parsePairingInfo("{}"))
         val direct = RemoteJson.parsePairingInfo(JSONObject(payload).getJSONObject("pairing").toString())!!
         assertEquals("48291734", direct.pairing.pin)
+    }
+
+    @Test
+    fun parsesActualDesktopPascalCaseIndentedQrPayload() {
+        // Exact shape produced by RemoteViewModel: JsonSerializer.Serialize(GetPairingInfo(), WriteIndented=true).
+        val payload = """
+            {
+              "Protocol": 2,
+              "Service": "emby-launcher-remote",
+              "Version": "1.0.0",
+              "Id": "7e4aeb749eb44b8586834de42b040f7d",
+              "Name": "DESKTOP-HC6OTTK",
+              "Address": "192.168.0.110",
+              "Port": 8765,
+              "Scheme": "http",
+              "Url": "http://192.168.0.110:8765",
+              "Tls": false,
+              "CertificateFingerprint": null,
+              "AuthModes": ["emby", "token", "pin"],
+              "Pairing": {
+                "Pin": "48291734",
+                "PinRegenerable": true,
+                "Instructions": "Scan this code with the Emby Remote Android app, or enter the address and PIN manually."
+              },
+              "LanAddresses": ["192.168.0.110"]
+            }
+        """.trimIndent()
+        val info = RemoteJson.parsePairingInfo(payload)!!
+        assertEquals("emby-launcher-remote", info.service)
+        assertEquals("DESKTOP-HC6OTTK", info.name)
+        assertEquals("192.168.0.110", info.effectiveHost)
+        assertEquals(8765, info.effectivePort)
+        assertEquals("48291734", info.pairing.pin)
+        assertEquals("ws://192.168.0.110:8765/ws", info.webSocketUrl)
+        assertNull(info.validationError())
+        val target = RemoteConnectionTarget.fromPairingInfo(info)
+        assertEquals("192.168.0.110", target.host)
+        assertEquals(48291734.toString(), target.pin)
+        assertFalse(target.tls)
+    }
+
+    @Test
+    fun pairingInfoDerivesHostPortSchemeAndRejectsIncompleteCodes() {
+        val tlsFromUrl = RemoteJson.parsePairingInfo(
+            """{"service":"emby-launcher-remote","url":"https://192.168.1.50:9443","pairing":{"pin":"12345678"}}"""
+        )!!
+        assertEquals("192.168.1.50", tlsFromUrl.effectiveHost)
+        assertEquals(9443, tlsFromUrl.effectivePort)
+        assertEquals("https", tlsFromUrl.effectiveScheme)
+        assertTrue(tlsFromUrl.tls)
+
+        assertNull(RemoteJson.parsePairingInfo("""{"service":"emby-launcher-remote"}"""))
+        assertNull(RemoteJson.parsePairingInfo("""{"service":"other","address":"192.168.1.50"}"""))
+        assertNull(RemoteJson.parsePairingInfo("not json"))
+        val missingPin = RemoteJson.parsePairingInfo(
+            """{"service":"emby-launcher-remote","address":"192.168.1.50","port":8765}"""
+        )!!
+        assertNotNull(missingPin.validationError())
+        val publicHost = RemoteJson.parsePairingInfo(
+            """{"service":"emby-launcher-remote","address":"8.8.8.8","port":8765,"pairing":{"pin":"12345678"}}"""
+        )!!
+        assertTrue(publicHost.validationError()!!.contains("local network", ignoreCase = true))
+        val badPin = RemoteJson.parsePairingInfo(
+            """{"service":"emby-launcher-remote","address":"192.168.1.50","port":8765,"pairing":{"pin":"1234"}}"""
+        )!!
+        assertTrue(badPin.validationError()!!.contains("8 digits"))
     }
 
     @Test
@@ -193,6 +259,106 @@ class RemoteProtocolTest {
         assertFalse(RemoteTlsTrust.fingerprintsEqual(valid, valid.replace("AA", "FF")))
         assertEquals("http://192.168.0.10:8765", RemoteHttpClient.normalizeBaseUrl("192.168.0.10"))
         assertEquals("https://[::1]:8765", RemoteHttpClient.normalizeBaseUrl("https://[::1]:8765"))
+    }
+
+    @Test
+    fun manualAddressParserHandlesHostPortSchemesIpv6AndValidation() {
+        val bare = com.mediaremote.app.remote.domain.RemoteAddressParser.parse("192.168.1.42", "8765")
+        assertTrue(bare is com.mediaremote.app.remote.domain.RemoteAddressParseResult.Valid)
+        bare as com.mediaremote.app.remote.domain.RemoteAddressParseResult.Valid
+        assertEquals("192.168.1.42", bare.address.host)
+        assertEquals(8765, bare.address.port)
+        assertFalse(bare.address.tls)
+
+        val hostPort = com.mediaremote.app.remote.domain.RemoteAddressParser.parse("192.168.1.42:9000", "8765")
+        assertTrue(hostPort is com.mediaremote.app.remote.domain.RemoteAddressParseResult.Valid)
+        hostPort as com.mediaremote.app.remote.domain.RemoteAddressParseResult.Valid
+        assertEquals(9000, hostPort.address.port)
+
+        val https = com.mediaremote.app.remote.domain.RemoteAddressParser.parse("https://192.168.1.42:8765/", "8765")
+        assertTrue(https is com.mediaremote.app.remote.domain.RemoteAddressParseResult.Valid)
+        https as com.mediaremote.app.remote.domain.RemoteAddressParseResult.Valid
+        assertTrue(https.address.tls)
+        assertEquals(8765, https.address.port)
+
+        val ws = com.mediaremote.app.remote.domain.RemoteAddressParser.parse("WS://192.168.1.42:8766", "")
+        assertTrue(ws is com.mediaremote.app.remote.domain.RemoteAddressParseResult.Valid)
+        ws as com.mediaremote.app.remote.domain.RemoteAddressParseResult.Valid
+        assertFalse(ws.address.tls)
+        assertEquals(8766, ws.address.port)
+
+        val ipv6 = com.mediaremote.app.remote.domain.RemoteAddressParser.parse("[fd00::1]:8765", "")
+        assertTrue(ipv6 is com.mediaremote.app.remote.domain.RemoteAddressParseResult.Valid)
+        ipv6 as com.mediaremote.app.remote.domain.RemoteAddressParseResult.Valid
+        assertEquals("fd00::1", ipv6.address.host)
+        assertEquals(8765, ipv6.address.port)
+
+        assertTrue(com.mediaremote.app.remote.domain.RemoteAddressParser.parse("8.8.8.8", "8765") is
+            com.mediaremote.app.remote.domain.RemoteAddressParseResult.Invalid)
+        assertTrue(com.mediaremote.app.remote.domain.RemoteAddressParser.parse("192.168.1.42/path", "8765") is
+            com.mediaremote.app.remote.domain.RemoteAddressParseResult.Invalid)
+        assertTrue(com.mediaremote.app.remote.domain.RemoteAddressParser.parse("192.168.1.42", "99999") is
+            com.mediaremote.app.remote.domain.RemoteAddressParseResult.Invalid)
+        assertNull(com.mediaremote.app.remote.domain.RemoteAddressParser.validatePin("48291734"))
+        assertNotNull(com.mediaremote.app.remote.domain.RemoteAddressParser.validatePin("1234"))
+        assertNotNull(com.mediaremote.app.remote.domain.RemoteAddressParser.validatePin("1234567x"))
+    }
+
+    @Test
+    fun zxingLuminanceDecoderReadsQrAndRotationFallback() {
+        val payload = """{"Service":"emby-launcher-remote","Address":"192.168.1.42","Port":8765,"Pairing":{"Pin":"48291734"}}"""
+        val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
+            payload,
+            com.google.zxing.BarcodeFormat.QR_CODE,
+            360,
+            360
+        )
+        val luminance = ByteArray(matrix.width * matrix.height)
+        for (y in 0 until matrix.height) {
+            for (x in 0 until matrix.width) {
+                luminance[y * matrix.width + x] = if (matrix[x, y]) 0 else 0xFF.toByte()
+            }
+        }
+        val decoded = com.mediaremote.app.remote.data.RemoteQrDecoder.decodeLuminance(
+            luminance,
+            matrix.width,
+            matrix.height
+        )
+        assertEquals(payload, decoded)
+
+        val rotated = com.mediaremote.app.remote.data.RemoteQrDecoder.rotateClockwise90(
+            luminance,
+            matrix.width,
+            matrix.height
+        )
+        val decodedRotated = com.mediaremote.app.remote.data.RemoteQrDecoder.decodeLuminance(
+            rotated.data,
+            rotated.width,
+            rotated.height,
+            rotationDegrees = 90
+        )
+        assertEquals(payload, decodedRotated)
+
+        val width = 4
+        val height = 3
+        val rowStride = 6
+        val bytes = ByteArray(rowStride * height)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                bytes[y * rowStride + x] = (y * width + x).toByte()
+            }
+        }
+        val plane = java.nio.ByteBuffer.wrap(bytes)
+        val extracted = com.mediaremote.app.remote.data.RemoteQrDecoder.luminanceFromYPlane(
+            plane,
+            width,
+            height,
+            rowStride,
+            pixelStride = 1
+        )!!
+        assertEquals(width * height, extracted.size)
+        assertEquals(0, extracted[0].toInt())
+        assertEquals(11, extracted[width * height - 1].toInt())
     }
 
     @Test

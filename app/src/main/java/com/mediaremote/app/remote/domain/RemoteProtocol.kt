@@ -193,18 +193,60 @@ data class RemotePairingInfo(
 ) {
     val effectiveHost: String
         get() {
-            val raw = address.ifBlank {
-                val authority = url.substringAfter("://").substringBefore('/')
-                if (authority.startsWith("[")) authority.substringBefore(']').removePrefix("[")
-                else authority.substringBeforeLast(':')
-            }
-            return sanitizeHost(raw)
+            val explicit = sanitizeHost(address)
+            if (explicit.isNotBlank()) return explicit
+            return parseUrlAuthority(url)?.host?.let(::sanitizeHost).orEmpty()
         }
-    val effectivePort: Int get() = port.takeIf { it in 1..65535 } ?: RemoteProtocol.DEFAULT_PORT
-    val effectiveScheme: String get() = if (tls) "https" else if (scheme == "https") "https" else "http"
+    val effectivePort: Int
+        get() {
+            port.takeIf { it in 1..65535 }?.let { return it }
+            return parseUrlAuthority(url)?.port?.takeIf { it in 1..65535 } ?: RemoteProtocol.DEFAULT_PORT
+        }
+    val effectiveScheme: String
+        get() {
+            if (tls) return "https"
+            val schemeValue = scheme.trim().lowercase()
+            if (schemeValue == "https" || schemeValue == "wss") return "https"
+            if (schemeValue == "http" || schemeValue == "ws") return "http"
+            val urlScheme = parseUrlAuthority(url)?.scheme?.lowercase()
+            return if (urlScheme == "https" || urlScheme == "wss") "https" else "http"
+        }
     val baseUrl: String get() = "$effectiveScheme://${RemoteProtocol.formatHost(effectiveHost)}:$effectivePort"
     val webSocketUrl: String get() = "${if (effectiveScheme == "https") "wss" else "ws"}://${RemoteProtocol.formatHost(effectiveHost)}:$effectivePort/ws"
     val connectionKey: String get() = "$effectiveHost|$effectivePort"
+
+    fun validationError(requirePin: Boolean = true): String? {
+        if (service.trim().isNotEmpty() && service.trim() != RemoteProtocol.SERVICE) {
+            return "This QR code is not an EMBY External Launcher receiver pairing code."
+        }
+        if (service.trim().isEmpty()) {
+            return "This QR code is not an EMBY External Launcher receiver pairing code."
+        }
+        val host = effectiveHost
+        if (host.isBlank() || sanitizeHost(host).isBlank()) {
+            return "The pairing code does not include a valid receiver address."
+        }
+        if (!isLocalNetworkHost(host)) {
+            return "The receiver address is not on the local network."
+        }
+        if (effectivePort !in 1..65535) {
+            return "The pairing code has an invalid receiver port."
+        }
+        val resolvedScheme = effectiveScheme
+        if (resolvedScheme != "http" && resolvedScheme != "https") {
+            return "The pairing code uses an unsupported connection scheme."
+        }
+        if (requirePin) {
+            val cleanPin = pairing.pin.trim()
+            if (cleanPin.isEmpty()) return "The pairing code does not include a pairing PIN."
+            if (!cleanPin.matches(Regex("^\\d{8}$"))) {
+                return "The pairing PIN in the code must be exactly 8 digits."
+            }
+        }
+        return null
+    }
+
+    data class UrlAuthority(val scheme: String, val host: String, val port: Int?)
 
     companion object {
         /** Accepts only bare IPv4/IPv6 literals or RFC hostnames; rejects userinfo/path/query. */
@@ -218,6 +260,45 @@ data class RemotePairingInfo(
                 it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '.' || it == '-' || it == '_'
             }
             return if (ipv6 || hostname) host else ""
+        }
+
+        /** Best-effort parser for pairing `url` values (http/https/ws/wss, IPv4/IPv6/host). */
+        fun parseUrlAuthority(rawUrl: String?): UrlAuthority? {
+            val text = rawUrl?.trim().orEmpty()
+            if (text.isEmpty()) return null
+            val scheme = text.substringBefore("://", "").lowercase()
+            if (scheme.isEmpty() || scheme !in setOf("http", "https", "ws", "wss")) return null
+            val after = text.substringAfter("://")
+            val authority = after.substringBefore('/').substringBefore('?').substringBefore('#')
+            if (authority.isBlank() || authority.contains('@')) return null
+            val host: String
+            val port: Int?
+            if (authority.startsWith("[")) {
+                if (!authority.contains("]")) return null
+                host = authority.substringBefore(']').removePrefix("[")
+                val tail = authority.substringAfter(']')
+                port = if (tail.startsWith(":")) tail.removePrefix(":").toIntOrNull() else null
+                if (tail.isNotEmpty() && !tail.startsWith(":")) return null
+            } else {
+                val firstColon = authority.indexOf(':')
+                val colonCount = authority.count { it == ':' }
+                if (colonCount > 1) {
+                    // Bare IPv6 without brackets, no port.
+                    host = authority
+                    port = null
+                } else if (firstColon > 0) {
+                    host = authority.substring(0, firstColon)
+                    port = authority.substring(firstColon + 1).toIntOrNull()
+                    if (port == null) return null
+                } else {
+                    host = authority
+                    port = null
+                }
+            }
+            val cleanHost = sanitizeHost(host)
+            if (cleanHost.isBlank()) return null
+            if (port != null && port !in 1..65535) return null
+            return UrlAuthority(scheme, cleanHost, port)
         }
 
         /** True for loopback, RFC1918 and IPv6 ULA/link-local receiver addresses. */
@@ -382,19 +463,22 @@ object RemoteErrorMessages {
     const val FORBIDDEN_ORIGIN = "FORBIDDEN_ORIGIN"
     const val TOFU_REQUIRED = "TOFU_REQUIRED"
 
-    fun text(code: String?, fallback: String? = null): String = when (code) {
-        AUTH_REQUIRED -> "Sign-in required. Choose a pairing method."
-        AUTH_FAILED -> "Incorrect PIN or credentials. Check them and try again."
-        AUTH_EXPIRED -> "Remote session expired. Sign in again with your PIN or Emby account."
-        RATE_LIMITED -> "Too many requests. Wait a moment and try again."
-        BAD_REQUEST -> "The receiver could not read that request."
-        UNKNOWN_COMMAND -> "That control is not enabled on the receiver."
-        QUEUE_BUSY -> "Too many commands at once. Slow down."
-        SERVER_SHUTDOWN -> "The receiver is shutting down."
-        DEVICE_DISCONNECTED -> "Disconnected by the PC."
-        FORBIDDEN_USER -> "This Emby account is not authorized to control this PC."
-        FORBIDDEN_ORIGIN -> "The receiver rejected the connection origin."
-        TOFU_REQUIRED -> "Verify the receiver certificate fingerprint before connecting over TLS."
-        else -> fallback?.takeIf { it.isNotBlank() } ?: "Remote error."
+    fun text(code: String?, fallback: String? = null): String {
+        val serverMessage = fallback?.trim().orEmpty()
+        return when (code) {
+            AUTH_REQUIRED -> serverMessage.ifEmpty { "Sign-in required. Choose a pairing method." }
+            AUTH_FAILED -> serverMessage.ifEmpty { "Incorrect PIN or credentials. Check them and try again." }
+            AUTH_EXPIRED -> serverMessage.ifEmpty { "Remote session expired. Sign in again with your PIN or scan a fresh QR code." }
+            RATE_LIMITED -> serverMessage.ifEmpty { "Too many requests. Wait a moment and try again." }
+            BAD_REQUEST -> serverMessage.ifEmpty { "The receiver could not read that request." }
+            UNKNOWN_COMMAND -> serverMessage.ifEmpty { "That control is not enabled on the receiver." }
+            QUEUE_BUSY -> serverMessage.ifEmpty { "Too many commands at once. Slow down." }
+            SERVER_SHUTDOWN -> serverMessage.ifEmpty { "The receiver is shutting down." }
+            DEVICE_DISCONNECTED -> serverMessage.ifEmpty { "Disconnected by the PC." }
+            FORBIDDEN_USER -> serverMessage.ifEmpty { "This Emby account is not authorized to control this PC." }
+            FORBIDDEN_ORIGIN -> serverMessage.ifEmpty { "The receiver rejected the connection origin." }
+            TOFU_REQUIRED -> serverMessage.ifEmpty { "Verify the receiver certificate fingerprint before connecting over TLS." }
+            else -> serverMessage.ifEmpty { "Remote error." }
+        }
     }
 }

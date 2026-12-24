@@ -32,6 +32,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mediaremote.app.EmbyItem
+import com.mediaremote.app.LibraryInteractionRules
+import com.mediaremote.app.LibraryItemAction
 import com.mediaremote.app.SearchViewModel
 import com.mediaremote.app.SessionState
 import com.mediaremote.app.ui.design.LocalEmbyContentBottomInset
@@ -40,7 +42,8 @@ import com.mediaremote.app.ui.theme.EmbyDesign
 @Composable
 fun SearchScreen(
     session: SessionState.Active,
-    onOpenDetails: (String) -> Unit
+    onOpenDetails: (String) -> Unit,
+    onPlay: (String, List<String>, String) -> Unit
 ) {
     val viewModel = appViewModel { SearchViewModel(it.repository) }
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -130,12 +133,27 @@ fun SearchScreen(
                             )
                         }
                         items(items, key = { "${title}-${it.id}" }) { item ->
+                            val action = LibraryInteractionRules.actionFor(item)
                             MediaListRow(
                                 item = item,
                                 serverUrl = session.session.serverUrl,
                                 accessToken = session.session.accessToken,
-                                onClick = { onOpenDetails(item.id) },
-                                subtitleOverride = searchSubtitle(item)
+                                onClick = {
+                                    if (action == LibraryItemAction.PLAY) {
+                                        onPlay(
+                                            item.id,
+                                            LibraryInteractionRules.playbackQueueFor(item, state.items),
+                                            item.name
+                                        )
+                                    } else {
+                                        onOpenDetails(item.id)
+                                    }
+                                },
+                                subtitleOverride = searchSubtitle(item),
+                                onLongClick = if (action == LibraryItemAction.PLAY) {
+                                    { onOpenDetails(item.id) }
+                                } else null,
+                                onLongClickLabel = "Details"
                             )
                             androidx.compose.foundation.layout.Spacer(Modifier.size(10.dp))
                         }

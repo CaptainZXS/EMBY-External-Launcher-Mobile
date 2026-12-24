@@ -3,12 +3,13 @@ package com.mediaremote.app.remote.data
 import com.mediaremote.app.remote.domain.RemoteProtocol
 import com.mediaremote.app.remote.domain.RemoteServerEvent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.WebSocket
@@ -22,6 +23,7 @@ interface RemoteTransport {
     suspend fun open(url: String, client: OkHttpClient): Boolean
     fun send(json: String): Boolean
     fun close(code: Int = 1000, reason: String = "client disconnect")
+    fun lastOpenError(): String? = null
 }
 
 /**
@@ -41,22 +43,37 @@ class RemoteWebSocketTransport : RemoteTransport {
     @Volatile
     private var connected = false
 
+    @Volatile
+    private var openFailure: String? = null
+
+    @Volatile
+    private var activeOpenId = 0
+
     override val isOpen: Boolean get() = connected && socket != null
+
+    override fun lastOpenError(): String? = openFailure
 
     override suspend fun open(url: String, client: OkHttpClient): Boolean = mutex.withLock {
         closeInternal(1000, "replacing socket")
+        openFailure = null
         val request = Request.Builder()
             .url(url)
             .header("Origin", RemoteProtocol.ORIGIN)
             .build()
         connected = false
+        val openId = ++activeOpenId
+        val opened = CompletableDeferred<Boolean>()
+        val established = java.util.concurrent.atomic.AtomicBoolean(false)
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
-                if (socket === webSocket) connected = true
+                if (openId != activeOpenId) return
+                connected = true
+                established.set(true)
+                if (!opened.isCompleted) opened.complete(true)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                eventChannel.trySend(RemoteJson.parseServerEvent(text))
+                if (openId == activeOpenId) eventChannel.trySend(RemoteJson.parseServerEvent(text))
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -64,22 +81,45 @@ class RemoteWebSocketTransport : RemoteTransport {
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                if (socket === webSocket) connected = false
+                if (openId == activeOpenId) connected = false
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (socket === webSocket) {
+                val current = openId == activeOpenId
+                if (current) {
                     connected = false
                     socket = null
+                }
+                if (!opened.isCompleted) {
+                    opened.complete(false)
+                    return
+                }
+                if (current && established.get()) {
+                    eventChannel.trySend(
+                        RemoteServerEvent.Error(
+                            com.mediaremote.app.remote.domain.RemoteError(
+                                "NETWORK_ERROR",
+                                if (reason.isNotBlank()) "Connection closed: $reason" else "Connection to the PC was closed."
+                            )
+                        )
+                    )
                 }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
-                if (socket === webSocket) {
+                val current = openId == activeOpenId
+                if (current) {
                     connected = false
                     socket = null
                 }
-                if (t !is CancellationException) {
+                if (!opened.isCompleted) {
+                    openFailure = t.message?.takeIf { it.isNotBlank() }
+                        ?: response?.let { "HTTP ${it.code}" }
+                        ?: "Connection failed"
+                    opened.complete(false)
+                    return
+                }
+                if (current && established.get() && t !is CancellationException) {
                     eventChannel.trySend(
                         RemoteServerEvent.Error(
                             com.mediaremote.app.remote.domain.RemoteError(
@@ -92,12 +132,10 @@ class RemoteWebSocketTransport : RemoteTransport {
         }
         val ws = client.newWebSocket(request, listener)
         socket = ws
-        val deadline = System.currentTimeMillis() + RemoteProtocol.WS_CONNECT_TIMEOUT_MS
-        while (!connected && System.currentTimeMillis() < deadline) {
-            delay(20)
-        }
-        if (!connected) {
-            closeInternal(1000, "connect timeout")
+        val ok = withTimeoutOrNull(RemoteProtocol.WS_CONNECT_TIMEOUT_MS) { opened.await() } ?: false
+        if (!ok) {
+            if (openFailure == null) openFailure = "Connection timed out"
+            closeInternal(1000, if (openFailure == "Connection timed out") "connect timeout" else "connect failed")
             false
         } else true
     }
@@ -116,6 +154,7 @@ class RemoteWebSocketTransport : RemoteTransport {
     }
 
     private fun closeInternal(code: Int, reason: String) {
+        activeOpenId++
         connected = false
         drainEvents()
         val ws = socket

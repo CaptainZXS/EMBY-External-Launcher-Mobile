@@ -269,6 +269,11 @@ class RemoteHttpClient(
                 val ssl = SSLContext.getInstance("TLS")
                 ssl.init(null, arrayOf<TrustManager>(trustPinned), SecureRandom())
                 builder.sslSocketFactory(ssl.socketFactory, trustPinned)
+                // The leaf certificate is pinned by its exact SHA-256 SPKI/DER
+                // fingerprint; that is stronger than a hostname match and avoids
+                // false failures when a self-signed receiver certificate SAN does
+                // not cover a newly assigned LAN IP.
+                builder.hostnameVerifier { _, _ -> true }
             } else {
                 // No trusted fingerprints yet: reject TLS until TOFU completes.
                 val rejectTls = object : X509TrustManager {

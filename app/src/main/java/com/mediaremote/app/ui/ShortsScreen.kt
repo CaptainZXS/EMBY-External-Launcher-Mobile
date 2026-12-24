@@ -46,7 +46,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
@@ -70,9 +69,7 @@ import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -158,8 +155,7 @@ fun ShortsScreen(
     session: SessionState.Active,
     onOpenDetails: (String) -> Unit,
     onOpenLibraries: () -> Unit,
-    onExit: () -> Unit,
-    landscapeOnly: Boolean = false
+    onExit: () -> Unit
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -230,9 +226,9 @@ fun ShortsScreen(
         }
     }
 
-    BackHandler(onBack = {
-        if (state.landscapeMode && !landscapeOnly) viewModel.setLandscapeMode(false) else onExit()
-    })
+    // System back / swipe-back always exits the player to the previous screen,
+    // in both portrait and landscape. There is no dedicated in-app back button.
+    BackHandler(onBack = { onExit() })
 
     BoxWithConstraints(
         modifier = Modifier
@@ -244,7 +240,6 @@ fun ShortsScreen(
             if (state.landscapeItems.isEmpty()) {
                 ShortsEmptyOrScanningState(
                     state = state,
-                    onExit = onExit,
                     onRescan = { viewModel.rescan() },
                     onOpenLibraries = onOpenLibraries,
                     landscape = true
@@ -255,16 +250,12 @@ fun ShortsScreen(
                     viewModel = viewModel,
                     session = session,
                     playerView = playerView,
-                    onBack = if (landscapeOnly) onExit else { { viewModel.setLandscapeMode(false) } },
-                    backLabel = if (landscapeOnly) "Back" else "Back to portraits",
-                    backContentDescription = if (landscapeOnly) "Close horizontal videos" else "Back to portraits",
                     onOpenDetails = onOpenDetails
                 )
             }
         } else if (state.items.isEmpty()) {
             ShortsEmptyOrScanningState(
                 state = state,
-                onExit = onExit,
                 onRescan = { viewModel.rescan() },
                 onOpenLibraries = onOpenLibraries
             )
@@ -276,8 +267,7 @@ fun ShortsScreen(
                 playerView = playerView,
                 wide = wide,
                 onOpenDetails = onOpenDetails,
-                onOpenLibraries = onOpenLibraries,
-                onExit = onExit
+                onOpenLibraries = onOpenLibraries
             )
         }
     }
@@ -292,8 +282,7 @@ private fun ShortsFeed(
     playerView: PlayerView,
     wide: Boolean,
     onOpenDetails: (String) -> Unit,
-    onOpenLibraries: () -> Unit,
-    onExit: () -> Unit
+    onOpenLibraries: () -> Unit
 ) {
     val items = state.items
     val serverUrl = session.session.serverUrl
@@ -448,8 +437,7 @@ private fun ShortsFeed(
                 ShortsEndPage(
                     state = state,
                     onReplay = { scope.launch { pagerState.scrollToPage(0) } },
-                    onRescan = { viewModel.rescan() },
-                    onOpenLibraries = onOpenLibraries
+                    onRescan = { viewModel.rescan() }
                 )
             }
         }
@@ -479,7 +467,6 @@ private fun ShortsFeed(
                 state = state,
                 currentIndex = currentPage,
                 showingEnd = showingEnd,
-                onExit = onExit,
                 onRescan = { viewModel.rescan() }
             )
         }
@@ -713,7 +700,6 @@ private fun ShortsTopBar(
     state: ShortsUiState,
     currentIndex: Int,
     showingEnd: Boolean,
-    onExit: () -> Unit,
     onRescan: () -> Unit,
     title: String = "Shorts"
 ) {
@@ -735,16 +721,9 @@ private fun ShortsTopBar(
                 .clip(RoundedCornerShape(EmbyDesign.radius.pill))
                 .background(Color(0x99000000))
                 .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(EmbyDesign.radius.pill))
-                .padding(start = 2.dp, end = EmbyDesign.spacing.md, top = 2.dp, bottom = 2.dp),
+                .padding(horizontal = EmbyDesign.spacing.md, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ShortsCinemaIconButton(
-                icon = Icons.Rounded.Close,
-                label = "Close Shorts",
-                onClick = onExit,
-                size = 36.dp
-            )
-            Spacer(Modifier.width(EmbyDesign.spacing.xs + 2.dp))
             Icon(
                 imageVector = Icons.Rounded.SmartDisplay,
                 contentDescription = null,
@@ -1062,7 +1041,6 @@ private fun ShortsErrorCard(
 @Composable
 private fun ShortsEmptyOrScanningState(
     state: ShortsUiState,
-    onExit: () -> Unit,
     onRescan: () -> Unit,
     onOpenLibraries: () -> Unit,
     landscape: Boolean = false
@@ -1079,16 +1057,9 @@ private fun ShortsEmptyOrScanningState(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
-                .padding(start = 4.dp, top = 8.dp, end = 12.dp),
+                .padding(start = 16.dp, top = 12.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onExit) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = if (landscape) "Close horizontal videos" else "Close Shorts",
-                    tint = EmbyDesign.colors.textPrimary
-                )
-            }
             Text(
                 text = if (landscape) "Horizontal Videos" else "Shorts",
                 style = MaterialTheme.typography.titleMedium,
@@ -1229,8 +1200,7 @@ private fun ShortsEmptyOrScanningState(
 private fun ShortsEndPage(
     state: ShortsUiState,
     onReplay: () -> Unit,
-    onRescan: () -> Unit,
-    onOpenLibraries: () -> Unit
+    onRescan: () -> Unit
 ) {
     val bottomInset = LocalEmbyContentBottomInset.current
     Box(
@@ -1309,13 +1279,6 @@ private fun ShortsEndPage(
                 icon = Icons.Rounded.Refresh,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(10.dp))
-            EmbySecondaryButton(
-                text = "Back to libraries",
-                onClick = onOpenLibraries,
-                icon = Icons.Rounded.VideoLibrary,
-                modifier = Modifier.fillMaxWidth()
-            )
         }
     }
 }
@@ -1332,9 +1295,6 @@ private fun ShortsLandscapeFeed(
     viewModel: ShortsViewModel,
     session: SessionState.Active,
     playerView: PlayerView,
-    onBack: () -> Unit,
-    backLabel: String,
-    backContentDescription: String,
     onOpenDetails: (String) -> Unit
 ) {
     val items = state.landscapeItems
@@ -1553,9 +1513,7 @@ private fun ShortsLandscapeFeed(
                 ShortsLandscapeEndPage(
                     state = state,
                     onReplay = { scope.launch { pagerState.scrollToPage(0) } },
-                    onRescan = { viewModel.rescan() },
-                    onBack = onBack,
-                    backLabel = backLabel
+                    onRescan = { viewModel.rescan() }
                 )
             }
         }
@@ -1619,8 +1577,6 @@ private fun ShortsLandscapeFeed(
                     viewModel.setLandscapeOrder(order)
                     sortMenuExpanded = false
                 },
-                onBack = onBack,
-                backContentDescription = backContentDescription,
                 onRescan = { viewModel.rescan() },
                 onToggleFullscreen = {
                     cinemaMode = !cinemaMode
@@ -2000,8 +1956,6 @@ private fun ShortsLandscapeTopBar(
     sortMenuExpanded: Boolean,
     onToggleSortMenu: () -> Unit,
     onSelectOrder: (ShortsLandscapeFeedOrder) -> Unit,
-    onBack: () -> Unit,
-    backContentDescription: String,
     onRescan: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onLock: () -> Unit
@@ -2019,12 +1973,6 @@ private fun ShortsLandscapeTopBar(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(EmbyDesign.spacing.xs)
     ) {
-        ShortsCinemaIconButton(
-            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-            label = backContentDescription,
-            onClick = onBack,
-            size = 36.dp
-        )
         ShortsLandscapeSortTab(
             order = state.landscapeFeedOrder,
             expanded = sortMenuExpanded,
@@ -2459,9 +2407,7 @@ private fun ShortsLandscapePageBackdrop(
 private fun ShortsLandscapeEndPage(
     state: ShortsUiState,
     onReplay: () -> Unit,
-    onRescan: () -> Unit,
-    onBack: () -> Unit,
-    backLabel: String
+    onRescan: () -> Unit
 ) {
     val bottomInset = LocalEmbyContentBottomInset.current
     Box(
@@ -2536,13 +2482,6 @@ private fun ShortsLandscapeEndPage(
                 onClick = onRescan,
                 enabled = !state.scanning,
                 icon = Icons.Rounded.Refresh,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(10.dp))
-            EmbySecondaryButton(
-                text = backLabel,
-                onClick = onBack,
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 modifier = Modifier.fillMaxWidth()
             )
         }

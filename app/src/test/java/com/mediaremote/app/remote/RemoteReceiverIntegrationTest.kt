@@ -270,6 +270,112 @@ class RemoteReceiverIntegrationTest {
     }
 
     @Test
+    fun realPairingEndpointPayloadAsQrTargetConnectsAndDeliversCommands() = runBlocking {
+        // Fetch the real desktop receiver's structured pairing payload and feed
+        // it through the exact QR parser path used by the Android scanner.
+        val raw = java.net.URL("http://127.0.0.1:$PORT/api/pairing-info").readText()
+        val root = com.google.gson.JsonParser.parseString(raw).asJsonObject
+        val pairingJson = root.getAsJsonObject("pairing").toString()
+        val info = RemoteJson.parsePairingInfo(pairingJson)!!
+        assertEquals(PIN, info.pairing.pin)
+        assertEquals("emby-launcher-remote", info.service)
+        assertEquals(null, info.validationError())
+
+        val target = RemoteConnectionTarget.fromPairingInfo(info).copy(
+            host = "127.0.0.1",
+            port = PORT
+        )
+        controller.connect(target)
+        waitForConnected()
+        assertEquals("pin", controller.state.value.authMode)
+        assertTrue(controller.state.value.commands.isNotEmpty())
+        assertTrue(controller.sendCommand("nav.back"))
+        waitForResultCount(1, "nav.back from real pairing payload")
+        controller.disconnect()
+    }
+
+    @Test
+    fun realManualAddressPinParserConnectsAndReconnects() = runBlocking {
+        val parsed = com.mediaremote.app.remote.domain.RemoteAddressParser.parse(
+            "127.0.0.1:$PORT",
+            PORT.toString()
+        )
+        assertTrue(parsed is com.mediaremote.app.remote.domain.RemoteAddressParseResult.Valid)
+        parsed as com.mediaremote.app.remote.domain.RemoteAddressParseResult.Valid
+        assertTrue(com.mediaremote.app.remote.domain.RemoteAddressParser.validatePin(PIN) == null)
+        controller.connect(
+            RemoteConnectionTarget(
+                host = parsed.address.host,
+                port = parsed.address.port,
+                tls = parsed.address.tls,
+                pin = PIN
+            )
+        )
+        waitForConnected()
+        assertTrue(controller.sendCommand("nav.back"))
+        waitForResultCount(1, "nav.back from manual pairing")
+
+        controller.disconnect()
+        assertEquals(com.mediaremote.app.remote.controller.RemoteStatus.OFFLINE, controller.state.value.status)
+        controller.reconnectNow()
+        waitForConnected()
+        assertEquals("pin", controller.state.value.authMode)
+        controller.disconnect()
+    }
+
+    @Test
+    fun realUnreachableReceiverSurfacesClearNetworkError() = runBlocking {
+        controller.connect(RemoteConnectionTarget("127.0.0.1", 23765, pin = PIN))
+        withTimeout(8_000) {
+            while (controller.state.value.status != com.mediaremote.app.remote.controller.RemoteStatus.ERROR &&
+                controller.state.value.lastErrorCode == null
+            ) {
+                kotlinx.coroutines.delay(50)
+            }
+        }
+        assertEquals(
+            com.mediaremote.app.remote.controller.RemoteStatus.ERROR,
+            controller.state.value.status
+        )
+        assertEquals("NETWORK_ERROR", controller.state.value.lastErrorCode)
+        assertTrue(controller.state.value.lastError.orEmpty().contains("Could not reach the PC"))
+    }
+
+    @Test
+    fun realTlsPairingInfoWithFingerprintConnectsViaQrTargetAndReconnects() = runBlocking {
+        val client = RemoteHttpClient(emptySet())
+        val result = client.fetchPairingInfo("https://127.0.0.1:$TLS_PORT")
+        val info = result.info!!
+        assertNotNull(info.certificateFingerprint)
+        val target = RemoteConnectionTarget.fromPairingInfo(info).copy(
+            host = "127.0.0.1",
+            port = TLS_PORT
+        )
+        assertTrue(target.tls)
+        controller.connect(target)
+        withTimeout(8_000) {
+            while (controller.state.value.pendingTofu == null) kotlinx.coroutines.delay(50)
+        }
+        assertEquals(RemoteErrorMessages.TOFU_REQUIRED, controller.state.value.lastErrorCode)
+        val pending = controller.state.value.pendingTofu!!
+        assertTrue(controller.acceptTofu(pending.fingerprint))
+        waitForConnected()
+        assertTrue(controller.state.value.tls)
+        assertTrue(controller.sendCommand("nav.back"))
+        waitForResultCount(1, "nav.back over TLS QR connection")
+        val saved = secrets.loadConnection("127.0.0.1", TLS_PORT)
+        assertNotNull(saved)
+        assertTrue(saved!!.tls)
+        assertEquals("https", saved.scheme)
+
+        controller.disconnect()
+        controller.reconnectNow()
+        waitForConnected()
+        assertTrue(controller.state.value.tls)
+        controller.disconnect()
+    }
+
+    @Test
     fun realTlsTofuFingerprintVerificationAgainstDesktopReceiver() = runBlocking {
         val target = RemoteConnectionTarget("127.0.0.1", TLS_PORT, tls = true, pin = PIN)
         val client = RemoteHttpClient(emptySet())

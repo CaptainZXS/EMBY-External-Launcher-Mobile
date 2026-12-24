@@ -210,6 +210,47 @@ class RemoteSessionControllerTest {
     }
 
     @Test
+    fun pinAuthPersistsReceiverMetadataIncludingPinAndScheme() {
+        connectWithPin()
+        val saved = secrets.loadConnection("192.168.1.42", 8765)
+        assertTrue(saved != null)
+        assertEquals("48291734", saved!!.pin)
+        assertEquals("pin", saved.authMode)
+        assertFalse(saved.tls)
+        assertTrue(controller.state.value.hasSavedPin)
+    }
+
+    @Test
+    fun receiverWithoutPinAuthModeFailsClearlyAndDoesNotSendAuth() {
+        transport.helloPayload = """{"type":"hello","service":"emby-launcher-remote","version":"1.0.0","tls":false,"authModes":["emby","token"]}"""
+        controller.connect(RemoteConnectionTarget("192.168.1.42", 8765, pin = "48291734"))
+        transport.emit(transport.helloPayload)
+        assertFalse(transport.sent.any { JSONObject(it).optString("type") == "auth" })
+        assertEquals(RemoteErrorMessages.AUTH_FAILED, controller.state.value.lastErrorCode)
+        assertTrue(controller.state.value.lastError.orEmpty().contains("does not allow PIN"))
+    }
+
+    @Test
+    fun publicReceiverAddressIsRejectedBeforeOpeningNetwork() {
+        controller.connect(RemoteConnectionTarget("8.8.8.8", 8765, pin = "48291734"))
+        assertEquals(com.mediaremote.app.remote.controller.RemoteStatus.ERROR, controller.state.value.status)
+        assertEquals(RemoteErrorMessages.BAD_REQUEST, controller.state.value.lastErrorCode)
+        assertTrue(controller.state.value.lastError.orEmpty().contains("local network"))
+        assertEquals(0, transport.openCalls)
+    }
+
+    @Test
+    fun initialConnectFailureSurfacesClearErrorInsteadOfSilentRetryLoop() {
+        transport.openResult = false
+        transport.openError = "Connection refused"
+        controller.connect(RemoteConnectionTarget("192.168.1.42", 8765, pin = "48291734"))
+        assertEquals(com.mediaremote.app.remote.controller.RemoteStatus.ERROR, controller.state.value.status)
+        assertEquals("NETWORK_ERROR", controller.state.value.lastErrorCode)
+        assertTrue(controller.state.value.lastError.orEmpty().contains("Could not reach the PC"))
+        assertEquals(0, controller.state.value.reconnectAttempt)
+    }
+
+    @Test
     fun tlsRequiresExplicitTofuAcceptanceBeforeConnecting() {
         val target = RemoteConnectionTarget("192.168.1.42", 8765, tls = true, pin = "48291734")
         controller.connect(target)
@@ -228,17 +269,24 @@ class RemoteSessionControllerTest {
         override var isOpen: Boolean = false
         var autoHello: Boolean = false
         var openCalls: Int = 0
+        var openResult: Boolean = true
+        var openError: String? = null
+        var helloPayload: String =
+            """{"type":"hello","service":"emby-launcher-remote","version":"1.0.0","tls":false,"authModes":["emby","token","pin"]}"""
         var onAuth: (JSONObject) -> Unit = {}
         val sent: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
         override suspend fun open(url: String, client: OkHttpClient): Boolean {
             openCalls++
+            if (!openResult) return false
             isOpen = true
             if (autoHello) {
-                _events.tryEmit(RemoteJson.parseServerEvent("""{"type":"hello","service":"emby-launcher-remote","version":"1.0.0","tls":false,"authModes":["emby","token","pin"]}"""))
+                _events.tryEmit(RemoteJson.parseServerEvent(helloPayload))
             }
             return true
         }
+
+        override fun lastOpenError(): String? = openError
 
         override fun send(json: String): Boolean {
             sent.add(json)

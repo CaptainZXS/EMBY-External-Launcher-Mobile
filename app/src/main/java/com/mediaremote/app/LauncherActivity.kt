@@ -633,7 +633,10 @@ private fun LauncherScaffold(
         navViewModel.loadLibraries()
     }
 
-    val isShorts = currentRoute == Routes.SHORTS || currentRoute == Routes.HORIZONTAL
+    // Player routes (vertical Shorts and horizontal/landscape video) are
+    // immersive: no top bar, no floating bottom navigation and no reserved
+    // bottom-navigation space while any player is active.
+    val isPlayerRoute = currentRoute == Routes.SHORTS || currentRoute == Routes.HORIZONTAL
     val currentLibraryViewId = if (currentRoute == Routes.LIBRARY_PATTERN) {
         backStackEntry?.arguments?.getString("viewId")
     } else null
@@ -677,10 +680,11 @@ private fun LauncherScaffold(
             )
         }
     }
-    // One bottom reserve for every route: the bar is always mounted, so the
-    // content inset never jumps when navigating between pages.
+    // Non-player routes keep the stable bottom reserve of the floating bar.
+    // Player routes remove the bar and its reserve completely so media uses
+    // the full available screen area without any placeholder or jump.
     val systemBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val contentBottomInset = systemBottomInset + EmbyInsets.bottomContentReserve
+    val contentBottomInset = if (isPlayerRoute) 0.dp else systemBottomInset + EmbyInsets.bottomContentReserve
 
     val navigateTop: (String) -> Unit = { route ->
         navController.navigate(route) {
@@ -715,7 +719,7 @@ private fun LauncherScaffold(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = !isShorts,
+        gesturesEnabled = !isPlayerRoute,
         scrimColor = EmbyDesign.colors.scrim.copy(alpha = 0.55f),
         drawerContent = {
             EmbySidebarContent(
@@ -739,7 +743,7 @@ private fun LauncherScaffold(
                 .background(EmbyDesign.colors.background)
         ) {
             Column(Modifier.fillMaxSize()) {
-                if (!isShorts) {
+                if (!isPlayerRoute) {
                     EmbyTopBar(
                         title = topBarTitle(currentRoute, backStackEntry),
                         showBack = !isTopLevelRoute(currentRoute),
@@ -807,9 +811,9 @@ private fun LauncherScaffold(
                             composable(Routes.LIBRARIES) {
                                 LibrariesScreen(
                                     session = session,
-                                    onOpenLibrary = { view ->
-                                        navController.navigate(Routes.library(view))
-                                    }
+                                    onOpenDetails = openDetails,
+                                    onPlay = play,
+                                    onOpenFolder = openLibraryFolder
                                 )
                             }
                             composable(Routes.SETTINGS) {
@@ -839,7 +843,8 @@ private fun LauncherScaffold(
                             composable(Routes.SEARCH) {
                                 SearchScreen(
                                     session = session,
-                                    onOpenDetails = openDetails
+                                    onOpenDetails = openDetails,
+                                    onPlay = play
                                 )
                             }
                             composable(Routes.SHORTS) {
@@ -860,8 +865,7 @@ private fun LauncherScaffold(
                                     session = session,
                                     onOpenDetails = openDetails,
                                     onOpenLibraries = openLibraries,
-                                    onExit = onBack,
-                                    landscapeOnly = true
+                                    onExit = onBack
                                 )
                             }
                             composable(
@@ -901,6 +905,7 @@ private fun LauncherScaffold(
                                     collectionType = args?.getString("collectionType").orEmpty(),
                                     session = session,
                                     onOpenDetails = openDetails,
+                                    onPlay = play,
                                     parentId = args?.getString("parentId").orEmpty(),
                                     onOpenFolder = openLibraryFolder,
                                     onNavigateBack = onBack,
@@ -912,7 +917,7 @@ private fun LauncherScaffold(
                 }
             }
 
-            if (navItems.isNotEmpty()) {
+            if (!isPlayerRoute && navItems.isNotEmpty()) {
                 EmbyFloatingNavBar(
                     items = navItems,
                     onSelect = { item ->

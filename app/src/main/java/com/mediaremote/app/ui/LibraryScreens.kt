@@ -39,12 +39,10 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Refresh
@@ -53,7 +51,6 @@ import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -64,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -81,6 +79,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mediaremote.app.ArtworkSize
 import com.mediaremote.app.EmbyItem
 import com.mediaremote.app.LibrariesViewModel
+import com.mediaremote.app.LibraryInteractionRules
+import com.mediaremote.app.LibraryItemAction
 import com.mediaremote.app.LibraryUiState
 import com.mediaremote.app.LibraryViewModel
 import com.mediaremote.app.MusicSort
@@ -126,15 +126,6 @@ fun libraryTypeLabel(collectionType: String): String = when (collectionType.lowe
     else -> if (collectionType.isBlank()) "Emby library" else collectionType
 }
 
-fun isBrowsableFolder(item: EmbyItem): Boolean =
-    item.isFolder && item.type !in setOf("Series", "Season", "MusicAlbum", "MusicArtist")
-
-/** True for Emby user views / collection folders (the entries shown in My Media). */
-fun isLibraryEntry(item: EmbyItem): Boolean =
-    item.type.equals("CollectionFolder", true) ||
-        item.type.equals("UserView", true) ||
-        (item.isFolder && item.collectionType.isNotBlank())
-
 fun libraryItemAspect(item: EmbyItem, collectionType: String): CardAspect = when {
     collectionType.equals("movies", true) || collectionType.equals("tvshows", true) -> CardAspect.POSTER
     collectionType.equals("musicvideos", true) -> CardAspect.LANDSCAPE
@@ -161,15 +152,22 @@ private fun musicGridMinSizeFor(size: ArtworkSize) = when (size) {
 // Libraries root
 // ---------------------------------------------------------------------------
 
+/**
+ * Content-first Library tab. Displays the selected library's media grid/list
+ * immediately (preferring a video library) rather than a folder-only landing
+ * page. Library/folder chips switch between the user's Emby views; folders
+ * inside a library still open on the real navigation back stack.
+ */
 @Composable
 fun LibrariesScreen(
     session: SessionState.Active,
-    onOpenLibrary: (EmbyItem) -> Unit
+    onOpenDetails: (String) -> Unit,
+    onPlay: (String, List<String>, String) -> Unit,
+    onOpenFolder: (String, String, String, String) -> Unit
 ) {
     val viewModel = appViewModel { LibrariesViewModel(it.repository) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.loadIfNeeded() }
-    val bottomInset = LocalEmbyContentBottomInset.current
 
     when {
         state.loading && state.views.isEmpty() -> LauncherLoading("Loading libraries…")
@@ -186,38 +184,45 @@ fun LibrariesScreen(
             onAction = { viewModel.retry() }
         )
         else -> {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = EmbyDesign.spacing.screenHorizontal,
-                    end = EmbyDesign.spacing.screenHorizontal,
-                    top = 10.dp,
-                    bottom = bottomInset + 12.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item(key = "library-header") {
-                    Column(Modifier.padding(bottom = 2.dp)) {
-                        Text(
-                            text = "Your libraries",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = EmbyDesign.colors.textPrimary
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = "Everything shared with ${session.user.name} on ${session.serverName.ifBlank { "this Emby server" }}.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = EmbyDesign.colors.textSecondary
-                        )
-                    }
+            val selected = state.views.firstOrNull { it.id == state.selectedViewId }
+                ?: state.views.first()
+            Column(Modifier.fillMaxSize()) {
+                if (state.views.size > 1) {
+                    LibrarySwitcherRow(
+                        views = state.views,
+                        selectedId = selected.id,
+                        onSelect = { viewModel.selectView(it) }
+                    )
                 }
                 if (state.error.isNotBlank()) {
-                    item(key = "library-error") {
-                        InlineErrorBanner(state.error, onRetry = { viewModel.retry() })
-                    }
+                    InlineErrorBanner(state.error, onRetry = { viewModel.retry() })
                 }
-                items(state.views, key = { it.id }) { view ->
-                    LibraryRootCard(view = view, onClick = { onOpenLibrary(view) })
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    key(selected.id) {
+                        if (selected.collectionType.equals("music", true)) {
+                            MusicBrowserScreen(
+                                viewId = selected.id,
+                                viewTitle = selected.name,
+                                session = session,
+                                onOpenDetails = onOpenDetails,
+                                onPlay = onPlay
+                            )
+                        } else {
+                            LibraryBrowserScreen(
+                                viewId = selected.id,
+                                initialTitle = selected.name,
+                                collectionType = selected.collectionType,
+                                session = session,
+                                onOpenDetails = onOpenDetails,
+                                onPlay = onPlay,
+                                onOpenFolder = onOpenFolder
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -225,57 +230,29 @@ fun LibrariesScreen(
 }
 
 @Composable
-private fun LibraryRootCard(view: EmbyItem, onClick: () -> Unit) {
-    GlassSurface(
-        modifier = Modifier.fillMaxWidth(),
-        level = GlassLevel.PANEL,
-        shape = RoundedCornerShape(EmbyDesign.radius.lg),
-        onClick = onClick,
-        onClickLabel = "Open ${view.name}"
+private fun LibrarySwitcherRow(
+    views: List<EmbyItem>,
+    selectedId: String,
+    onSelect: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(
+                start = EmbyDesign.spacing.screenHorizontal,
+                end = EmbyDesign.spacing.screenHorizontal,
+                top = 8.dp,
+                bottom = 4.dp
+            ),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(EmbyDesign.radius.md))
-                    .background(EmbyDesign.colors.accentSoft),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = libraryIcon(view.collectionType),
-                    contentDescription = null,
-                    tint = EmbyDesign.colors.accentBright,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            Spacer(Modifier.width(13.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = view.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = EmbyDesign.colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = buildString {
-                        append(libraryTypeLabel(view.collectionType))
-                        view.childCount?.takeIf { it > 0 }?.let { append(" · $it items") }
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = EmbyDesign.colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = EmbyDesign.colors.textMuted,
-                modifier = Modifier.size(20.dp)
+        views.forEach { view ->
+            EmbyChip(
+                label = view.name.ifBlank { libraryTypeLabel(view.collectionType) },
+                selected = view.id == selectedId,
+                onClick = { onSelect(view.id) }
             )
         }
     }
@@ -290,6 +267,7 @@ fun CategoryScreen(
     collectionType: String,
     session: SessionState.Active,
     onOpenDetails: (String) -> Unit,
+    onPlay: (String, List<String>, String) -> Unit,
     onOpenLibraries: () -> Unit
 ) {
     val viewModel = appViewModel(key = "category-$collectionType") { LibrariesViewModel(it.repository) }
@@ -320,14 +298,16 @@ fun CategoryScreen(
             viewId = view.id,
             viewTitle = view.name,
             session = session,
-            onOpenDetails = onOpenDetails
+            onOpenDetails = onOpenDetails,
+            onPlay = onPlay
         )
         else -> LibraryBrowserScreen(
             viewId = view.id,
             initialTitle = view.name,
             collectionType = view.collectionType.ifBlank { collectionType },
             session = session,
-            onOpenDetails = onOpenDetails
+            onOpenDetails = onOpenDetails,
+            onPlay = onPlay
         )
     }
 }
@@ -340,6 +320,7 @@ fun LibraryRouteScreen(
     collectionType: String,
     session: SessionState.Active,
     onOpenDetails: (String) -> Unit,
+    onPlay: (String, List<String>, String) -> Unit,
     parentId: String = "",
     onOpenFolder: (String, String, String, String) -> Unit,
     onNavigateBack: (() -> Unit)? = null,
@@ -350,7 +331,8 @@ fun LibraryRouteScreen(
             viewId = viewId,
             viewTitle = viewTitle,
             session = session,
-            onOpenDetails = onOpenDetails
+            onOpenDetails = onOpenDetails,
+            onPlay = onPlay
         )
     } else {
         LibraryBrowserScreen(
@@ -359,6 +341,7 @@ fun LibraryRouteScreen(
             collectionType = collectionType,
             session = session,
             onOpenDetails = onOpenDetails,
+            onPlay = onPlay,
             initialParentId = parentId,
             onOpenFolder = onOpenFolder,
             onNavigateBack = onNavigateBack,
@@ -378,6 +361,7 @@ fun LibraryBrowserScreen(
     collectionType: String,
     session: SessionState.Active,
     onOpenDetails: (String) -> Unit,
+    onPlay: (String, List<String>, String) -> Unit,
     initialParentId: String = "",
     onOpenFolder: ((String, String, String, String) -> Unit)? = null,
     onNavigateBack: (() -> Unit)? = null,
@@ -415,6 +399,18 @@ fun LibraryBrowserScreen(
         }
     }
 
+    val openItem: (EmbyItem) -> Unit = { item ->
+        when (LibraryInteractionRules.actionFor(item)) {
+            LibraryItemAction.OPEN_FOLDER -> openFolder(item)
+            LibraryItemAction.PLAY -> onPlay(
+                item.id,
+                LibraryInteractionRules.playbackQueueFor(item, state.items),
+                item.name
+            )
+            LibraryItemAction.OPEN_DETAILS -> onOpenDetails(item.id)
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         LibraryContextToolbar(
             state = state,
@@ -431,7 +427,6 @@ fun LibraryBrowserScreen(
             onSortSelected = { viewModel.setSort(it) },
             onToggleDirection = { viewModel.toggleSortDirection() },
             onArtworkSize = { viewModel.setArtworkSize(it) },
-            onToggleView = { viewModel.toggleViewMode() },
             onPlayedFilter = { viewModel.setPlayedFilter(it) },
             onToggleFavorites = { viewModel.toggleFavorites() },
             onGenre = { viewModel.setGenre(it) },
@@ -509,20 +504,22 @@ fun LibraryBrowserScreen(
                     ) {
                         items(state.items, key = { it.id }) { item ->
                             val aspect = libraryItemAspect(item, collectionType)
+                            val action = LibraryInteractionRules.actionFor(item)
                             MediaCard(
                                 item = item,
                                 serverUrl = serverUrl,
                                 accessToken = token,
-                                onClick = {
-                                    if (isBrowsableFolder(item) && !isLibraryEntry(item)) openFolder(item)
-                                    else onOpenDetails(item.id)
-                                },
+                                onClick = { openItem(item) },
                                 modifier = Modifier.fillMaxWidth(),
                                 aspect = aspect,
                                 artworkMaxWidth = when (aspect) {
                                     CardAspect.LANDSCAPE -> state.artworkSize.landscapeImageMaxWidth
                                     CardAspect.POSTER, CardAspect.SQUARE -> state.artworkSize.posterImageMaxWidth
-                                }
+                                },
+                                onLongClick = if (action == LibraryItemAction.PLAY) {
+                                    { onOpenDetails(item.id) }
+                                } else null,
+                                onLongClickLabel = "Details"
                             )
                         }
                         if (state.loadingMore) {
@@ -550,15 +547,17 @@ fun LibraryBrowserScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(state.items, key = { it.id }) { item ->
+                            val action = LibraryInteractionRules.actionFor(item)
                             MediaListRow(
                                 item = item,
                                 serverUrl = serverUrl,
                                 accessToken = token,
                                 artworkSize = state.artworkSize,
-                                onClick = {
-                                    if (isBrowsableFolder(item) && !isLibraryEntry(item)) openFolder(item)
-                                    else onOpenDetails(item.id)
-                                }
+                                onClick = { openItem(item) },
+                                onLongClick = if (action == LibraryItemAction.PLAY) {
+                                    { onOpenDetails(item.id) }
+                                } else null,
+                                onLongClickLabel = "Details"
                             )
                         }
                         if (state.loadingMore) {
@@ -597,7 +596,6 @@ private fun LibraryContextToolbar(
     onSortSelected: (String) -> Unit,
     onToggleDirection: () -> Unit,
     onArtworkSize: (ArtworkSize) -> Unit,
-    onToggleView: () -> Unit,
     onPlayedFilter: (PlayedFilter) -> Unit,
     onToggleFavorites: () -> Unit,
     onGenre: (String?) -> Unit,
@@ -920,15 +918,6 @@ private fun LibraryContextToolbar(
                     }
                 }
             }
-
-            EmbyIconButton(
-                icon = if (state.gridView) Icons.Rounded.ViewList else Icons.Rounded.GridView,
-                contentDescription = if (state.gridView) "Switch to list view" else "Switch to grid view",
-                onClick = onToggleView,
-                tint = EmbyDesign.colors.textSecondary,
-                size = 40.dp,
-                iconSize = 20.dp
-            )
         }
 
         if (state.searchActive) {
@@ -1055,7 +1044,9 @@ fun MediaListRow(
     accessToken: String,
     onClick: () -> Unit,
     subtitleOverride: String? = null,
-    artworkSize: ArtworkSize = ArtworkSize.MEDIUM
+    artworkSize: ArtworkSize = ArtworkSize.MEDIUM,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null
 ) {
     val aspect = defaultAspect(item)
     val scale = when (artworkSize) {
@@ -1072,7 +1063,9 @@ fun MediaListRow(
     MatteCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(EmbyDesign.radius.lg),
-        onClick = onClick
+        onClick = onClick,
+        onLongClick = onLongClick,
+        onLongClickLabel = onLongClickLabel
     ) {
         Row(
             modifier = Modifier.padding(10.dp),
@@ -1151,7 +1144,8 @@ fun MusicBrowserScreen(
     viewId: String,
     viewTitle: String,
     session: SessionState.Active,
-    onOpenDetails: (String) -> Unit
+    onOpenDetails: (String) -> Unit,
+    onPlay: (String, List<String>, String) -> Unit
 ) {
     val viewModel = appViewModel(key = "music-$viewId") {
         MusicViewModel(it.repository, it.preferences, viewId, viewTitle)
@@ -1209,7 +1203,8 @@ fun MusicBrowserScreen(
                         artworkSize = state.artworkSize,
                         bottomInset = bottomInset,
                         onLoadMore = { viewModel.loadMore() },
-                        onOpenDetails = onOpenDetails
+                        onOpenDetails = onOpenDetails,
+                        onPlay = onPlay
                     )
                 }
             }
@@ -1428,7 +1423,8 @@ private fun MusicGrid(
     artworkSize: ArtworkSize,
     bottomInset: androidx.compose.ui.unit.Dp,
     onLoadMore: () -> Unit,
-    onOpenDetails: (String) -> Unit
+    onOpenDetails: (String) -> Unit,
+    onPlay: (String, List<String>, String) -> Unit
 ) {
     val gridState = rememberLazyGridState()
     val reachEnd by remember {
@@ -1456,14 +1452,28 @@ private fun MusicGrid(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         items(tabState.items, key = { it.id }) { item ->
+            val action = LibraryInteractionRules.actionFor(item)
             MediaCard(
                 item = item,
                 serverUrl = serverUrl,
                 accessToken = token,
-                onClick = { onOpenDetails(item.id) },
+                onClick = {
+                    when (action) {
+                        LibraryItemAction.PLAY -> onPlay(
+                            item.id,
+                            LibraryInteractionRules.playbackQueueFor(item, tabState.items),
+                            item.name
+                        )
+                        else -> onOpenDetails(item.id)
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
                 aspect = if (tab == MusicTab.SONGS) CardAspect.SQUARE else CardAspect.SQUARE,
-                artworkMaxWidth = artworkSize.squareImageMaxWidth
+                artworkMaxWidth = artworkSize.squareImageMaxWidth,
+                onLongClick = if (action == LibraryItemAction.PLAY) {
+                    { onOpenDetails(item.id) }
+                } else null,
+                onLongClickLabel = "Details"
             )
         }
         if (tabState.loadingMore) {

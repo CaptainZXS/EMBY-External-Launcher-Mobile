@@ -1,9 +1,12 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.mediaremote.app.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +65,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.mediaremote.app.EmbyFormat
 import com.mediaremote.app.EmbyItem
+import com.mediaremote.app.isLibraryEntry
 import com.mediaremote.app.ui.design.EmbyChip
 import com.mediaremote.app.ui.design.EmbyGlassPillButton
 import com.mediaremote.app.ui.design.EmbyPrimaryButton
@@ -264,7 +269,9 @@ fun MediaCard(
     showProgress: Boolean = true,
     titleOverride: String? = null,
     showArtwork: Boolean = true,
-    artworkMaxWidth: Int = EmbyDesign.artwork.imageMaxWidthMedium
+    artworkMaxWidth: Int = EmbyDesign.artwork.imageMaxWidthMedium,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null
 ) {
     val resolvedAspect = aspect ?: defaultAspect(item)
     val base = if (width != null) modifier.width(width) else modifier
@@ -277,7 +284,9 @@ fun MediaCard(
             subtitle = subtitle,
             showProgress = showProgress,
             onClick = onClick,
-            modifier = base
+            modifier = base,
+            onLongClick = onLongClick,
+            onLongClickLabel = onLongClickLabel
         )
         return
     }
@@ -290,7 +299,18 @@ fun MediaCard(
                 .clip(shape)
                 .background(EmbyDesign.colors.surfaceElevated)
                 .border(1.dp, EmbyDesign.colors.borderSubtle.copy(alpha = 0.7f), shape)
-                .clickable(onClick = onClick)
+                .then(
+                    if (onLongClick != null) {
+                        Modifier.combinedClickable(
+                            role = Role.Button,
+                            onClick = onClick,
+                            onLongClick = onLongClick,
+                            onLongClickLabel = onLongClickLabel
+                        )
+                    } else {
+                        Modifier.clickable(role = Role.Button, onClick = onClick)
+                    }
+                )
         ) {
             EmbyArtwork(
                 serverUrl = serverUrl,
@@ -376,7 +396,9 @@ private fun CompactMediaCard(
     subtitle: String,
     showProgress: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null
 ) {
     val progress = if (showProgress && !item.userData.played) item.progressFraction else 0f
     MatteCard(
@@ -384,7 +406,9 @@ private fun CompactMediaCard(
             .fillMaxWidth()
             .heightIn(min = 88.dp),
         shape = RoundedCornerShape(EmbyDesign.radius.md),
-        onClick = onClick
+        onClick = onClick,
+        onLongClick = onLongClick,
+        onLongClickLabel = onLongClickLabel
     ) {
         Column(
             Modifier

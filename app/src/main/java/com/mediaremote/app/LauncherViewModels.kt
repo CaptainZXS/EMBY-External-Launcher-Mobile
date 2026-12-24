@@ -794,12 +794,6 @@ class LibraryViewModel(
         load(reset = true)
     }
 
-    fun toggleViewMode() {
-        val newValue = !_state.value.gridView
-        preferences.gridView = newValue
-        _state.value = _state.value.copy(gridView = newValue)
-    }
-
     /** Persisted, library-specific artwork size used by the grid and list thumbnails. */
     fun setArtworkSize(size: ArtworkSize) {
         preferences.setLibraryArtworkSize(rootId, collectionType, size)
@@ -1173,7 +1167,8 @@ class MusicViewModel(
 data class LibrariesUiState(
     val loading: Boolean = true,
     val views: List<EmbyItem> = emptyList(),
-    val error: String = ""
+    val error: String = "",
+    val selectedViewId: String = ""
 )
 
 class LibrariesViewModel(private val repository: EmbyRepository) : ViewModel() {
@@ -1190,15 +1185,28 @@ class LibrariesViewModel(private val repository: EmbyRepository) : ViewModel() {
 
     fun retry() = load()
 
+    /** Switch the content-first library view without leaving the Library tab. */
+    fun selectView(viewId: String) {
+        if (viewId.isBlank() || _state.value.views.none { it.id == viewId }) return
+        if (_state.value.selectedViewId == viewId) return
+        _state.value = _state.value.copy(selectedViewId = viewId)
+    }
+
     private fun load() {
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true, error = "")
             when (val result = repository.getViews()) {
-                is ApiResult.Success -> _state.value = LibrariesUiState(
-                    loading = false,
-                    views = result.value,
-                    error = ""
-                )
+                is ApiResult.Success -> {
+                    val views = result.value
+                    val selected = views.firstOrNull { it.id == _state.value.selectedViewId }?.id
+                        ?: LibraryInteractionRules.defaultLibraryViewId(views)
+                    _state.value = LibrariesUiState(
+                        loading = false,
+                        views = views,
+                        error = "",
+                        selectedViewId = selected
+                    )
+                }
                 is ApiResult.Error -> _state.value = _state.value.copy(
                     loading = false,
                     error = result.message

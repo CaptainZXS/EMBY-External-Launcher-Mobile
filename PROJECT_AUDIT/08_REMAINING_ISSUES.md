@@ -214,12 +214,49 @@ outside the scope of safe evidence-based fixes.
   `GlassSurface`/`MatteCard`/`@color/emby_*`, verify visually.
 
 ### REM-20 · Medium · Other UI/UX issues (UI-15, UI-18, UI-19, UI-20)
-- Shorts hides system bars but keeps the floating bottom nav (`ShortsScreen.kt:198-211`,
-  `LauncherActivity.kt:903-914`); XML player `errorRetryBtn`/`errorCloseBtn` lack button
-  semantics (`activity_player.xml:107-132,444-455`); Offline nested clickable row/misleading
-  "Verified match" details chip (`OfflineScreens.kt:200-231`); Settings is a single 1100+ line
-  scroll column with no section navigation.
-- **Why unfixed:** usability/product decisions requiring device visual and TalkBack QA.
+- **Batch 4 update:** the Shorts/Horizontal routes now hide the floating bottom navigation and
+  its bottom content reserve, and their in-app back/close buttons were removed in favour of
+  system back (see `07_FIX_IMPLEMENTATION_LOG.md` Batch 4). The `errorCloseBtn` was also removed
+  from `activity_player.xml`; `errorRetryBtn` still lacks explicit button semantics
+  (`activity_player.xml`). Remaining: Offline nested clickable row/misleading "Verified match"
+  details chip (`OfflineScreens.kt:200-231`); Settings is a single 1100+ line scroll column with
+  no section navigation.
+- **Why unfixed:** remaining items are usability/product decisions requiring device visual and
+  TalkBack QA.
+
+### REM-25 · Verification · Batch 4 player/library/direct-playback manual QA
+- **Problem:** No Android device/emulator was attached (`androidbuild.doctor`: 0 devices), so the
+  following Batch 4 behaviour was built and statically/JVM verified but not exercised on device:
+  all player entry points (PlayerActivity portrait/landscape, Shorts portrait/landscape,
+  Horizontal route), bottom-nav hide/restore during navigation, orientation changes and
+  fullscreen toggles, swipe-back in portrait and landscape versus Shorts edge gestures,
+  content-first Library loading/chip switching/folder back-stack return, removal of the toolbar
+  View toggle, direct playback from Library/Home/Search including episode/album queues and
+  long-press Details, and absence of navigation-bar flicker during transitions.
+- **Why unresolved:** interactive device QA was intentionally deferred to the user's manual APK
+  test; the app was not launched automatically per project instructions.
+- **Next step:** install
+  `app/build/outputs/apk/debug/EMBY-External-Launcher-debug.apk` on a device, exercise the
+  checklist above in portrait and landscape, and confirm no regressions in playback controls,
+  Shorts gestures, or library sorting/filtering/paging. If any player back button remains in a
+  sub-state (e.g. dialogs), keep dialog dismissal on system back and report it for a follow-up.
+
+### REM-26 · Verification / desktop dependency · Remote QR camera & PIN persistence nuance
+- **Verified vs real receiver:** actual `/api/pairing-info` + PascalCase QR payload parsing,
+  actual QRCoder-generated desktop QR PNG decoding, UDP/handshake/auth/command/mouse/TLS
+  TOFU/offline/unreachable paths against the real `EmbyRemoteServer` harness; logs inspected.
+- **Android limitation:** no Android device/emulator attached (`androidbuild.doctor`: 0 devices),
+  so Camera2 hardware preview, autofocus, permission flows, QR camera scanning and the native
+  Compose pairing/tofu screens were not exercised on hardware.
+- **Desktop dependency (not modified):** `EmbyRemoteServer.SendReadyAsync` issues no opaque
+  token for PIN auth (contrary to the doc table wording "token issued after a successful
+  emby/pin auth"); Android now persists the encrypted PIN + TLS metadata for PIN saved-session
+  reconnect instead. Also `BuildPairingInfo()` prefers a non-loopback LAN address even when the
+  receiver is bound loopback-only, so a QR from a loopback-only receiver points at an
+  unreachable LAN IP until desktop "LAN access" (TLS) is enabled; Android surfaces a clear
+  "Could not reach the PC… enable LAN access" error. PIN-disabled receivers still include
+  `Pairing.Pin` in pairing-info while omitting `pin` from `authModes`; Android disables QR PIN
+  connect and rejects manual PIN with a clear unsupported-PIN error based on `authModes`.
 
 ## Low / maintenance
 

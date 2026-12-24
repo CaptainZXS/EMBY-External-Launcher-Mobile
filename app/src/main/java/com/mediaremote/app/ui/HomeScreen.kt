@@ -57,7 +57,9 @@ import com.mediaremote.app.ArtworkSize
 import com.mediaremote.app.EmbyHomeSection
 import com.mediaremote.app.EmbyItem
 import com.mediaremote.app.HomeViewModel
+import com.mediaremote.app.LibraryInteractionRules
 import com.mediaremote.app.SessionState
+import com.mediaremote.app.isLibraryEntry
 import com.mediaremote.app.ui.design.EmbyGlassPillButton
 import com.mediaremote.app.ui.design.EmbyIconButton
 import com.mediaremote.app.ui.design.EmbyPrimaryButton
@@ -291,8 +293,17 @@ private fun HomeFeed(
                     artwork = state.artwork,
                     excludedId = if (hero != null && hero.sectionId == section.id) hero.item.id else null,
                     onItemClick = { item ->
-                        if (isLibraryEntry(item)) onOpenLibrary(item) else onOpenDetails(item.id)
+                        when {
+                            isLibraryEntry(item) -> onOpenLibrary(item)
+                            item.isPlayable -> onPlayItem(
+                                item.id,
+                                LibraryInteractionRules.playbackQueueFor(item, section.items),
+                                item.name
+                            )
+                            else -> onOpenDetails(item.id)
+                        }
                     },
+                    onItemLongClick = { item -> onOpenDetails(item.id) },
                     onTrailingClick = if (isMyMediaSection(section)) onOpenLibraries else null
                 )
             }
@@ -718,6 +729,7 @@ private fun HomeSectionRow(
     artwork: ArtworkSettings,
     excludedId: String?,
     onItemClick: (EmbyItem) -> Unit,
+    onItemLongClick: ((EmbyItem) -> Unit)? = null,
     onTrailingClick: (() -> Unit)?
 ) {
     val items = if (excludedId != null) {
@@ -755,7 +767,11 @@ private fun HomeSectionRow(
                     aspect = aspect,
                     width = cardWidthDp(aspect, artwork.size),
                     showArtwork = artwork.showArtwork,
-                    artworkMaxWidth = imageMaxWidthFor(aspect, artwork.size)
+                    artworkMaxWidth = imageMaxWidthFor(aspect, artwork.size),
+                    onLongClick = if (onItemLongClick != null && item.isPlayable && !isLibraryEntry(item)) {
+                        { onItemLongClick(item) }
+                    } else null,
+                    onLongClickLabel = "Details"
                 )
             }
         }

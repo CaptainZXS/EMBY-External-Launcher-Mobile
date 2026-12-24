@@ -170,8 +170,6 @@ class PlayerActivity : Activity(), Player.Listener {
     private lateinit var speedBtn: TextView
     private lateinit var displayModeBtn: ImageView
     private lateinit var errorRetryBtn: View
-    private lateinit var errorCloseBtn: View
-    private lateinit var backBtn: View
     private lateinit var rotateBtn: View
     private lateinit var rewindBtn: View
     private lateinit var forwardBtn: View
@@ -390,8 +388,6 @@ class PlayerActivity : Activity(), Player.Listener {
         speedBtn = findViewById(R.id.speedBtn)
         displayModeBtn = findViewById(R.id.displayModeBtn)
         errorRetryBtn = findViewById(R.id.errorRetryBtn)
-        errorCloseBtn = findViewById(R.id.errorCloseBtn)
-        backBtn = findViewById(R.id.backBtn)
         rotateBtn = findViewById(R.id.rotateBtn)
         rewindBtn = findViewById(R.id.rewindBtn)
         forwardBtn = findViewById(R.id.forwardBtn)
@@ -442,8 +438,6 @@ class PlayerActivity : Activity(), Player.Listener {
     }
 
     private fun setupControls() {
-        backBtn.setOnClickListener { finish() }
-        errorCloseBtn.setOnClickListener { finish() }
         errorRetryBtn.setOnClickListener { retryPlayback() }
         playPauseBtn.setOnClickListener { togglePlayPause() }
         findViewById<View>(R.id.playPauseWrap).setOnClickListener { togglePlayPause() }
