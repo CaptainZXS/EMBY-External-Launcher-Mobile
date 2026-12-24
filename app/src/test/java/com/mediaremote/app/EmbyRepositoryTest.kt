@@ -261,6 +261,9 @@ class EmbyRepositoryTest {
             }
             return true
         }
+
+        override fun saveRememberedCredentials(serverUrl: String, username: String, password: String): Boolean = true
+        override fun clearRememberedCredentials() = Unit
     }
 
     // ------------------------------------------------------------------ fixtures

@@ -221,16 +221,17 @@ internal fun RemoteQrScannerScreen(
                         color = C.textMuted
                     )
                     val supportsPin = info.authModes.isEmpty() || info.authModes.any { it.equals("pin", true) }
-                    if (!supportsPin) {
+                    val supportsEmby = info.authModes.isEmpty() || info.authModes.any { it.equals("emby", true) }
+                    if (!supportsPin && !supportsEmby) {
                         RemoteInfoBanner(
-                            "This PC has PIN pairing disabled. Enable PIN pairing on the PC or scan a fresh QR code.",
+                            "This PC accepts neither PIN nor Emby account pairing. Check the desktop Remote Control settings.",
                             isError = true
                         )
                     }
                     RemoteActionButton(
                         label = if (info.tls) "Verify fingerprint & connect" else "Connect",
                         emphasized = true,
-                        enabled = supportsPin,
+                        enabled = supportsPin || supportsEmby,
                         onClick = { onConnect(info) }
                     )
                     RemoteActionButton(label = "Scan another code", onClick = {

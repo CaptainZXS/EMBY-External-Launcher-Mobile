@@ -57,7 +57,7 @@ class SecretStore(context: Context) {
         if (key.isBlank()) return false
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, masterKey())
+            cipher.init(Cipher.ENCRYPT_MODE, encryptableMasterKey())
             cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
             val combined = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
             prefs.edit().putString(entryKey(key), Base64.encodeToString(combined, Base64.NO_WRAP)).commit()
@@ -115,6 +115,30 @@ class SecretStore(context: Context) {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
         if (existing != null) return existing
+        return generateMasterKey()
+    }
+
+    /**
+     * Returns a key that can actually encrypt. If Android permanently
+     * invalidated the installed key (credential/biometric reset, OS upgrade),
+     * unreadable legacy blobs are already unrecoverable; recreating the key
+     * allows new sign-ins and Remember Me to work again instead of silently
+     * failing every save with SESSION_SAVE_FAILED. Existing blobs are never
+     * deleted here.
+     */
+    private fun encryptableMasterKey(): SecretKey {
+        val key = masterKey()
+        return try {
+            val probe = Cipher.getInstance(TRANSFORMATION)
+            probe.init(Cipher.ENCRYPT_MODE, key)
+            key
+        } catch (e: java.security.InvalidKeyException) {
+            KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(KEY_ALIAS)
+            generateMasterKey()
+        }
+    }
+
+    private fun generateMasterKey(): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
             KeyGenParameterSpec.Builder(
@@ -137,6 +161,32 @@ class SecretStore(context: Context) {
         private const val IV_LENGTH = 12
     }
 }
+
+/** One exported/imported server profile with its encrypted-at-rest access token. */
+data class ExportedProfile(
+    val key: String,
+    val serverUrl: String,
+    val serverId: String,
+    val serverName: String,
+    val serverVersion: String,
+    val userId: String,
+    val userName: String,
+    val accessToken: String
+)
+
+/** Complete account snapshot for passphrase-protected transfer between installations. */
+data class CredentialSnapshot(
+    val profiles: List<ExportedProfile> = emptyList(),
+    val remembered: RememberedCredentials? = null,
+    val activeKey: String = ""
+)
+
+/** Credentials retained only when the user explicitly enables Remember Me. */
+data class RememberedCredentials(
+    val serverUrl: String,
+    val username: String,
+    val password: String
+)
 
 /**
  * Persistent Emby profiles and their secure access tokens.
@@ -311,6 +361,37 @@ class EmbySessionStore(context: Context) {
         return saveProfiles(list, activeKey = prefs.getString(KEY_ACTIVE, "").orEmpty())
     }
 
+    /** Securely persist the sign-in credentials using the existing [SecretStore] encryption. */
+    @Synchronized
+    fun saveRememberedCredentials(serverUrl: String, username: String, password: String): Boolean {
+        val normalized = EmbyUrlUtils.normalizeServerUrl(serverUrl) ?: return false
+        if (username.isBlank() || password.isEmpty()) return false
+        val json = JSONObject()
+            .put("serverUrl", normalized)
+            .put("username", username.trim())
+            .put("password", password)
+            .toString()
+        return secrets.put(REMEMBER_KEY, json)
+    }
+
+    @Synchronized
+    fun rememberedCredentials(): RememberedCredentials? {
+        val raw = secrets.get(REMEMBER_KEY) ?: return null
+        return try {
+            val obj = JSONObject(raw)
+            val url = EmbyUrlUtils.normalizeServerUrl(obj.optString("serverUrl")) ?: return null
+            val user = obj.optString("username").trim()
+            val pw = obj.optString("password")
+            if (url.isBlank() || user.isBlank() || pw.isEmpty()) null
+            else RememberedCredentials(url, user, pw)
+        } catch (_: Exception) { null }
+    }
+
+    @Synchronized
+    fun clearRememberedCredentials() {
+        secrets.remove(REMEMBER_KEY)
+    }
+
     @Synchronized
     fun saveSession(session: EmbySession, serverNameHint: String = "", serverVersionHint: String = ""): Boolean {
         val serverUrl = EmbyUrlUtils.normalizeServerUrl(session.serverUrl) ?: return false
@@ -472,6 +553,84 @@ class EmbySessionStore(context: Context) {
         return true
     }
 
+    /** In-memory, unencrypted snapshot used only as input to passphrase-encrypted export. */
+    @Synchronized
+    fun exportSnapshot(): CredentialSnapshot {
+        val exported = profiles().mapNotNull { profile ->
+            val key = profile.optString("key").trim()
+            val token = secrets.get(tokenKey(key)).orEmpty()
+            val url = EmbyUrlUtils.normalizeServerUrl(profile.optString("serverUrl")) ?: return@mapNotNull null
+            ExportedProfile(
+                key = key,
+                serverUrl = url,
+                serverId = profile.optString("serverId"),
+                serverName = profile.optString("serverName"),
+                serverVersion = profile.optString("serverVersion"),
+                userId = profile.optString("userId"),
+                userName = profile.optString("userName"),
+                accessToken = token
+            )
+        }
+        return CredentialSnapshot(
+            profiles = exported,
+            remembered = rememberedCredentials(),
+            activeKey = activeProfileKey()
+        )
+    }
+
+    /**
+     * Merge an imported snapshot into existing data without deleting or
+     * resetting any current profiles, tokens, settings or remembered login.
+     */
+    @Synchronized
+    fun restoreSnapshot(snapshot: CredentialSnapshot): Int {
+        var restored = 0
+        for (entry in snapshot.profiles) {
+            val session = EmbySession(
+                profileKey = entry.key,
+                serverUrl = entry.serverUrl,
+                accessToken = entry.accessToken,
+                userId = entry.userId,
+                userName = entry.userName,
+                serverId = entry.serverId,
+                serverName = entry.serverName,
+                serverVersion = entry.serverVersion
+            )
+            if (entry.accessToken.isNotBlank() && entry.userId.isNotBlank()) {
+                if (saveSession(session, entry.serverName, entry.serverVersion)) restored++
+            } else if (entry.key.isNotBlank()) {
+                // Preserve a server association even when its token was revoked.
+                val list = profilesMutable()
+                val exists = (0 until list.length()).any {
+                    list.optJSONObject(it)?.optString("key") == entry.key
+                }
+                if (!exists) {
+                    list.put(JSONObject()
+                        .put("key", entry.key)
+                        .put("serverUrl", entry.serverUrl)
+                        .put("serverId", entry.serverId)
+                        .put("serverName", entry.serverName)
+                        .put("serverVersion", entry.serverVersion)
+                        .put("userId", "")
+                        .put("userName", entry.userName)
+                        .put("lastUsedAt", System.currentTimeMillis())
+                        .put("lastConnectedAt", 0L))
+                    if (saveProfiles(list, activeKey = activeProfileKey())) restored++
+                }
+            }
+        }
+        snapshot.remembered?.let { remembered ->
+            saveRememberedCredentials(remembered.serverUrl, remembered.username, remembered.password)
+        }
+        if (snapshot.activeKey.isNotBlank() &&
+            profiles().any { it.optString("key") == snapshot.activeKey } &&
+            activeProfileKey().isBlank()
+        ) {
+            switchProfile(snapshot.activeKey)
+        }
+        return restored
+    }
+
     fun snapshotJson(): JSONObject {
         val list = profiles()
         val active = prefs.getString(KEY_ACTIVE, null).orEmpty()
@@ -513,7 +672,9 @@ class EmbySessionStore(context: Context) {
     }
 
     private fun migrateLegacyIfNeeded() {
-        if (prefs.contains(KEY_PROFILES)) return
+        // An empty profiles array from an interrupted migration or sign-out must
+        // not prevent a still-present legacy single-session blob from migrating.
+        if (prefs.contains(KEY_PROFILES) && profilesMutable().length() > 0) return
         try {
             val blob = legacyPrefs.getString(LEGACY_KEY_BLOB, null) ?: return
             val jsonText = secrets.decryptLegacy(blob) ?: return
@@ -545,6 +706,7 @@ class EmbySessionStore(context: Context) {
         private const val KEY_ACTIVE = "active_profile_key"
         private const val LEGACY_PREFS = "media_remote_secure"
         private const val LEGACY_KEY_BLOB = "emby_session_v1"
+        private const val REMEMBER_KEY = "emby_remember_credentials"
 
         /**
          * Stable profile key. When the Emby server ID is known it is derived

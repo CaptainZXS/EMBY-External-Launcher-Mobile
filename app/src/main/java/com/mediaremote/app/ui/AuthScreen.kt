@@ -29,6 +29,8 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,7 +80,9 @@ import com.mediaremote.app.ui.theme.EmbyDesign
 @Composable
 fun AuthScreen(
     viewModel: LauncherViewModel,
-    onOpenRemote: () -> Unit
+    onOpenRemote: () -> Unit,
+    onExportCredentials: () -> Unit = {},
+    onImportCredentials: () -> Unit = {}
 ) {
     val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
     val auth by viewModel.auth.collectAsStateWithLifecycle()
@@ -142,9 +146,17 @@ fun AuthScreen(
                     server = selected,
                     auth = auth,
                     onChangeServer = { viewModel.clearSelectedServer() },
+                    rememberMe = auth.rememberMe,
+                    onRememberMeChange = { viewModel.setRememberMe(it) },
                     onSubmit = { username, password -> viewModel.login(username, password) }
                 )
             }
+            Spacer(Modifier.height(18.dp))
+            CredentialTransferActions(
+                onExport = onExportCredentials,
+                onImport = onImportCredentials,
+                enabled = !auth.busy
+            )
             Spacer(Modifier.height(26.dp))
             HorizontalDivider(color = EmbyDesign.colors.border)
             Spacer(Modifier.height(18.dp))
@@ -350,6 +362,8 @@ private fun SignInContent(
     server: EmbyServerInfo,
     auth: AuthUiState,
     onChangeServer: () -> Unit,
+    rememberMe: Boolean,
+    onRememberMeChange: (Boolean) -> Unit,
     onSubmit: (String, String) -> Unit
 ) {
     var username by rememberSaveable(server.url) { mutableStateOf(auth.prefillUsername) }
@@ -470,8 +484,39 @@ private fun SignInContent(
         colors = fieldColors()
     )
     Spacer(Modifier.height(8.dp))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !auth.busy) { onRememberMeChange(!rememberMe) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(
+            checked = rememberMe,
+            onCheckedChange = onRememberMeChange,
+            enabled = !auth.busy,
+            colors = CheckboxDefaults.colors(
+                checkedColor = EmbyDesign.colors.accent,
+                uncheckedColor = EmbyDesign.colors.textSecondary,
+                checkmarkColor = EmbyDesign.colors.onAccent
+            )
+        )
+        Spacer(Modifier.width(6.dp))
+        Column {
+            Text(
+                text = "Remember me",
+                style = MaterialTheme.typography.titleSmall,
+                color = EmbyDesign.colors.textPrimary
+            )
+            Text(
+                text = "Securely save your username and password so the account can be restored automatically.",
+                style = MaterialTheme.typography.bodySmall,
+                color = EmbyDesign.colors.textSecondary
+            )
+        }
+    }
     ErrorCard(auth.error)
-    Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(10.dp))
     EmbyPrimaryButton(
         text = if (auth.busy) "Signing in…" else "Sign in",
         onClick = {
@@ -488,6 +533,38 @@ private fun SignInContent(
         style = MaterialTheme.typography.bodySmall,
         color = EmbyDesign.colors.textMuted
     )
+}
+
+@Composable
+private fun CredentialTransferActions(
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = "TRANSFER ACCOUNTS",
+            style = MaterialTheme.typography.labelSmall,
+            letterSpacing = 1.sp,
+            color = EmbyDesign.colors.textMuted
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onExport, enabled = enabled, modifier = Modifier.weight(1f)) {
+                Text("Export Credentials", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(onClick = onImport, enabled = enabled, modifier = Modifier.weight(1f)) {
+                Text("Import Credentials", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Encrypted with a passphrase you choose. Never exports plaintext passwords or tokens.",
+            style = MaterialTheme.typography.bodySmall,
+            color = EmbyDesign.colors.textMuted
+        )
+    }
 }
 
 @Composable

@@ -28,6 +28,7 @@ data class AuthUiState(
     val discoveryMessage: String = "",
     val selectedServer: EmbyServerInfo? = null,
     val prefillUsername: String = "",
+    val rememberMe: Boolean = true,
     val error: String = "",
     val notice: String = ""
 )
@@ -46,16 +47,57 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     /** Real indexed content counts used by the floating Home feed buttons. */
     val shortsRepositoryState: StateFlow<ShortsRepositoryState> = shortsRepository.state
 
-    private val _auth = MutableStateFlow(AuthUiState())
+    private val _auth = MutableStateFlow(AuthUiState(rememberMe = preferences.rememberMeEnabled))
     val auth: StateFlow<AuthUiState> = _auth.asStateFlow()
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var reconnectJob: Job? = null
     private var signOutJob: Job? = null
+    private var rememberedRestoreAttempted = false
 
     init {
         restore()
         observeNetwork()
+    }
+
+    fun setRememberMe(enabled: Boolean) {
+        preferences.rememberMeEnabled = enabled
+        if (!enabled) app.container.sessionStore.clearRememberedCredentials()
+        _auth.value = _auth.value.copy(rememberMe = enabled)
+    }
+
+    /** Re-authenticate from securely remembered credentials after token loss/restart. */
+    private fun restoreRememberedIfNeeded() {
+        if (rememberedRestoreAttempted || preferences.rememberMeEnabled.not()) return
+        val remembered = app.container.sessionStore.rememberedCredentials() ?: return
+        rememberedRestoreAttempted = true
+        viewModelScope.launch {
+            _auth.value = _auth.value.copy(busy = true, error = "")
+            val result = repository.login(
+                remembered.serverUrl,
+                remembered.username,
+                remembered.password,
+                remember = true
+            )
+            when (result) {
+                is ApiResult.Success -> {
+                    _auth.value = AuthUiState(rememberMe = true)
+                    shortsRepository.onSessionActive()
+                }
+                is ApiResult.Error -> {
+                    _auth.value = _auth.value.copy(
+                        busy = false,
+                        prefillUsername = remembered.username,
+                        selectedServer = EmbyServerInfo(
+                            id = "",
+                            name = EmbyProfile.hostOf(remembered.serverUrl),
+                            url = remembered.serverUrl
+                        ),
+                        error = result.message
+                    )
+                }
+            }
+        }
     }
 
     /**
@@ -188,10 +230,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             _auth.value = _auth.value.copy(busy = true, error = "")
-            val result = repository.login(server.url, username, password)
+            val result = repository.login(server.url, username, password, remember = _auth.value.rememberMe)
             when (result) {
                 is ApiResult.Success -> {
-                    _auth.value = AuthUiState()
+                    _auth.value = AuthUiState(rememberMe = _auth.value.rememberMe)
                     shortsRepository.onSessionActive()
                 }
                 is ApiResult.Error -> {
@@ -208,7 +250,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun signOut() {
         if (signOutJob?.isActive == true) return
         signOutJob = viewModelScope.launch {
-            _auth.value = AuthUiState()
+            rememberedRestoreAttempted = true
+            _auth.value = AuthUiState(rememberMe = _auth.value.rememberMe)
             repository.logout()
             shortsRepository.notifyLoggedOut()
         }
@@ -246,6 +289,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 ) {
                     _auth.value = _auth.value.copy(selectedServer = null)
                 }
+                restoreRememberedIfNeeded()
             }
             is SessionState.Expired -> {
                 val profile = state.profile
@@ -261,6 +305,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         error = "Your Emby session expired. Sign in again to continue."
                     )
                 }
+                restoreRememberedIfNeeded()
             }
             else -> Unit
         }

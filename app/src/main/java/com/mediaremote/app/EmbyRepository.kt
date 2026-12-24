@@ -80,6 +80,8 @@ interface EmbySessionStorage {
         serverName: String,
         serverVersion: String
     ): Boolean
+    fun saveRememberedCredentials(serverUrl: String, username: String, password: String): Boolean
+    fun clearRememberedCredentials()
 }
 
 class AndroidEmbySessionStorage(private val store: EmbySessionStore) : EmbySessionStorage {
@@ -107,6 +109,9 @@ class AndroidEmbySessionStorage(private val store: EmbySessionStore) : EmbySessi
         serverName: String,
         serverVersion: String
     ): Boolean = store.markConnected(profileKey, serverId, serverUrl, serverName, serverVersion)
+    override fun saveRememberedCredentials(serverUrl: String, username: String, password: String): Boolean =
+        store.saveRememberedCredentials(serverUrl, username, password)
+    override fun clearRememberedCredentials() = store.clearRememberedCredentials()
 }
 
 /** LAN discovery abstraction (UDP 7359 Emby server discovery). */
@@ -755,7 +760,12 @@ class EmbyRepository(
     }
 
     /** Authenticate with username/password and persist the session securely. */
-    suspend fun login(rawUrl: String, username: String, password: String): ApiResult<EmbySession> = withContext(ioDispatcher) {
+    suspend fun login(
+        rawUrl: String,
+        username: String,
+        password: String,
+        remember: Boolean = false
+    ): ApiResult<EmbySession> = withContext(ioDispatcher) {
         val user = username.trim()
         if (user.isEmpty() || password.isEmpty()) {
             return@withContext ApiResult.Error("AUTH_FAILED", "Enter your Emby username and password.")
@@ -788,6 +798,11 @@ class EmbyRepository(
                     "SESSION_SAVE_FAILED",
                     "The Emby session could not be stored securely on this device."
                 )
+            }
+            if (remember) {
+                storage.saveRememberedCredentials(session.serverUrl, user, password)
+            } else {
+                storage.clearRememberedCredentials()
             }
             // Invalidate any in-flight restore/rediscovery from the previous state.
             connectionEpoch.incrementAndGet()
@@ -822,6 +837,7 @@ class EmbyRepository(
             connectionEpoch.incrementAndGet()
             val active = storage.activeSession()
             storage.logoutActive()
+            storage.clearRememberedCredentials()
             clearHomeCache()
             _sessionState.value = SessionState.NoSession(storage.profiles())
             active

@@ -331,6 +331,11 @@ class AppPreferences(
         get() = store.getBoolean(KEY_GRID_VIEW, true)
         set(value) = store.putBoolean(KEY_GRID_VIEW, value)
 
+    /** Remember Me: securely store sign-in credentials for automatic re-authentication. */
+    var rememberMeEnabled: Boolean
+        get() = store.getBoolean(KEY_REMEMBER_ME, true)
+        set(value) { store.putBoolean(KEY_REMEMBER_ME, value) }
+
     /** Application-owned Smart Chapters analysis preferences. */
     private val _smartChapters = MutableStateFlow(
         SmartChaptersSettings(
@@ -722,6 +727,7 @@ class AppPreferences(
         private const val KEY_PREFER_TRANSCODE = "prefer_transcode"
         private const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
         private const val KEY_GRID_VIEW = "grid_view"
+        private const val KEY_REMEMBER_ME = "remember_me_enabled"
         private const val KEY_SKIP_INTRO_ENABLED = "skip_intro_enabled"
         private const val KEY_SKIP_INTRO_SECONDS = "skip_intro_seconds"
         private const val KEY_SMART_CHAPTERS_ENABLED = "smart_chapters_enabled"

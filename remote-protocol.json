@@ -8,7 +8,8 @@
     "android": "Remote Controller - discovers the desktop on the LAN, pairs via QR or manual address+PIN or Emby account sign-in, sends authenticated low-latency input over WebSocket.",
     "direction": "Android discovers and pairs; Desktop hosts and receives. Desktop does not initiate connections to Android.",
     "defaultPort": 8765,
-    "defaultBind": "127.0.0.1 (loopback only until LAN access is explicitly enabled with TLS)"
+    "defaultBind": "127.0.0.1 (loopback only until LAN access is explicitly enabled with TLS)",
+    "discoveryBind": "UDP 8765 binds loopback in loopback-only mode and all IPv4 interfaces (0.0.0.0) when LAN access is enabled, so probes on any Wi-Fi/Ethernet adapter are answered with that interface's reachable source address"
   },
   "endpoints": {
     "http": [
@@ -79,7 +80,7 @@
     ],
     "serverToClient": [
       { "type": "hello", "fields": "{service, version, pinRequired, tls, authModes, launcher}" },
-      { "type": "ready", "fields": "{authMode, target, playback, commands, launcher, token?, expiresAt?, user?, server?, emby?}" },
+      { "type": "ready", "fields": "{service, version, id, authMode, target, playback, commands, launcher, token?, expiresAt?, user?, server?, emby?}" },
       { "type": "error", "fields": "{code, message}", "codes": ["AUTH_REQUIRED","AUTH_FAILED","AUTH_EXPIRED","RATE_LIMITED","BAD_REQUEST","UNKNOWN_COMMAND","QUEUE_BUSY","SERVER_SHUTDOWN","DEVICE_DISCONNECTED"] },
       { "type": "pong", "fields": "{time}" },
       { "type": "bindings", "fields": "{commands}", "description": "Pushed to all authenticated clients when key bindings change." },

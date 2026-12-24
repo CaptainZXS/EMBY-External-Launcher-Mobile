@@ -1,7 +1,6 @@
 package com.mediaremote.app
 
 import android.content.Context
-import android.net.Uri
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -83,9 +82,19 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
         }
 
     fun preflight(rawUrl: String, job: EmbyAuthJob): EmbyProbeOutcome {
-        val baseUrl = normalizeServerUrl(rawUrl)
+        var baseUrl = normalizeServerUrl(rawUrl)
             ?: return EmbyProbeOutcome(false, null, 0, "INVALID_SERVER", invalidServerMessage())
-        val result = execute(job, "GET", "$baseUrl/System/Info/Public", emptyMap(), null)
+        var result = execute(job, "GET", "$baseUrl/System/Info/Public", emptyMap(), null)
+        // Reverse-proxy installs often expose Emby under /emby; retry that base
+        // path before rejecting a reachable server as "not Emby".
+        if (result.status == 404 && java.net.URI(baseUrl).rawPath.isNullOrBlank()) {
+            val candidate = "$baseUrl/emby"
+            val retry = execute(job, "GET", "$candidate/System/Info/Public", emptyMap(), null)
+            if (retry.status in 200..299) {
+                baseUrl = candidate
+                result = retry
+            }
+        }
         if (result.status == 0) {
             return EmbyProbeOutcome(false, null, 0, result.code.ifBlank { "EMBY_UNAVAILABLE" }, result.message)
         }
@@ -124,10 +133,14 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
             return EmbyLoginOutcome(false, probe.status, probe.code, probe.message)
         }
 
+        val authenticatedBase = EmbyUrlUtils.normalizeServerUrl(probe.server.optString("url")) ?: baseUrl
+
         // 2. Authenticate against the documented Emby endpoint.
         val safeDevice = escapeAuthValue(deviceName.ifBlank { "Android device" })
         val safeDeviceId = escapeAuthValue(deviceId)
-        val authHeader = "Emby Client=\"Emby External Launcher\", Device=\"$safeDevice\", " +
+        // Classic MediaBrowser scheme is accepted by Emby 4.x and Jellyfin;
+        // X-Emby-Client* headers carry the same identity for modern servers.
+        val authHeader = "MediaBrowser Client=\"Emby External Launcher\", Device=\"$safeDevice\", " +
             "DeviceId=\"$safeDeviceId\", Version=\"1.0.0\""
         val body = try {
             JSONObject().put("Username", user).put("Pw", password).toString()
@@ -137,7 +150,7 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
         val login = execute(
             job,
             "POST",
-            "$baseUrl/Users/AuthenticateByName",
+            "$authenticatedBase/Users/AuthenticateByName",
             mapOf(
                 "Content-Type" to "application/json; charset=utf-8",
                 "Accept" to "application/json",
@@ -187,7 +200,7 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
         val check = execute(
             job,
             "GET",
-            "$baseUrl/Users/${URLEncoder.encode(userId, "UTF-8")}",
+            "$authenticatedBase/Users/${URLEncoder.encode(userId, "UTF-8")}",
             mapOf("X-Emby-Token" to token, "Accept" to "application/json"),
             null
         )
@@ -210,7 +223,7 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
         }
 
         val session = EmbySession(
-            serverUrl = baseUrl,
+            serverUrl = authenticatedBase,
             accessToken = token,
             userId = userId,
             userName = userName,
@@ -283,9 +296,11 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
                     val next = URL(url, location)
                     // Never redirect credentials to a different origin (scheme,
                     // host, port) or a URL embedding userinfo.
-                    val sameOrigin = next.protocol.equals(original.protocol, ignoreCase = true) &&
-                        next.host.equals(original.host, ignoreCase = true) &&
-                        next.port == original.port &&
+                    val originalPort = effectivePort(original.protocol, original.port)
+                    val nextPort = effectivePort(next.protocol, next.port)
+                    val sameHost = next.host.equals(original.host, ignoreCase = true)
+                    val noDowngrade = original.protocol != "https" || next.protocol == "https"
+                    val sameOrigin = sameHost && nextPort == originalPort && noDowngrade &&
                         next.userInfo.isNullOrEmpty()
                     if (!sameOrigin) {
                         return EmbyHttpResult(status, "", "EMBY_SERVER_ERROR",
@@ -385,29 +400,11 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
         private const val READ_TIMEOUT_MS = 12_000
         private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
-        fun normalizeServerUrl(raw: String): String? {
-            var text = raw.trim()
-            if (text.isEmpty() || text.length > 320) return null
-            if (!text.startsWith("http://", ignoreCase = true) &&
-                !text.startsWith("https://", ignoreCase = true)
-            ) {
-                text = "http://$text"
-            }
-            return try {
-                val uri = Uri.parse(text)
-                val scheme = uri.scheme?.lowercase() ?: return null
-                if (scheme != "http" && scheme != "https") return null
-                val host = uri.host ?: return null
-                if (host.isBlank()) return null
-                if (!uri.userInfo.isNullOrEmpty()) return null
-                if (!uri.query.isNullOrEmpty() || !uri.fragment.isNullOrEmpty()) return null
-                val port = if (uri.port > 0) ":${uri.port}" else ""
-                val path = (uri.path ?: "").trimEnd('/')
-                "$scheme://$host$port$path"
-            } catch (_: Exception) {
-                null
-            }
-        }
+        /** Single source of truth with saved profile URL normalization. */
+        fun normalizeServerUrl(raw: String): String? = EmbyUrlUtils.normalizeServerUrl(raw)
+
+        private fun effectivePort(protocol: String, port: Int): Int =
+            if (port > 0) port else if (protocol.equals("https", ignoreCase = true)) 443 else 80
 
         fun escapeAuthValue(value: String): String =
             value.replace("\\", "\\\\").replace("\"", "\\\"")

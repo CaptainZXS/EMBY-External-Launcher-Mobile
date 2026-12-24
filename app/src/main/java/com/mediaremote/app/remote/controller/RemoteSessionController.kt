@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -53,6 +54,8 @@ enum class RemoteStatus {
     RECONNECTING,
     ERROR
 }
+
+private enum class TofuOutcome { TRUSTED, PROMPTED, FAILED }
 
 data class TofuRequest(
     val host: String,
@@ -107,7 +110,9 @@ data class RemoteConnectionTarget(
     val authModes: List<String> = emptyList(),
     val embyServerUrl: String = "",
     val username: String = "",
-    val password: String = ""
+    val password: String = "",
+    /** Alternate LAN addresses of the same receiver (from /api/pairing-info). */
+    val candidateHosts: List<String> = emptyList()
 ) {
     val connectionKey: String get() = "$host|$port"
     val scheme: String get() = if (tls) "https" else "http"
@@ -126,16 +131,27 @@ data class RemoteConnectionTarget(
                 authModes = discovery.auth
             )
 
-        fun fromPairingInfo(info: RemotePairingInfo, pin: String = ""): RemoteConnectionTarget =
-            RemoteConnectionTarget(
-                host = info.effectiveHost,
+        fun fromPairingInfo(info: RemotePairingInfo, pin: String = ""): RemoteConnectionTarget {
+            val primary = info.effectiveHost
+            val candidates = (listOf(primary) + info.lanAddresses + info.url.let {
+                com.mediaremote.app.remote.domain.RemotePairingInfo.parseUrlAuthority(it)?.host.orEmpty()
+            }).map { com.mediaremote.app.remote.domain.RemotePairingInfo.sanitizeHost(it) }
+                .filter {
+                    it.isNotBlank() &&
+                        com.mediaremote.app.remote.domain.RemotePairingInfo.isLocalNetworkHost(it)
+                }
+                .distinct()
+            return RemoteConnectionTarget(
+                host = primary,
                 port = info.effectivePort,
                 tls = info.tls || info.effectiveScheme == "https",
                 pin = pin.ifBlank { info.pairing.pin },
                 expectedFingerprint = info.certificateFingerprint,
                 displayName = info.name,
-                authModes = info.authModes
+                authModes = info.authModes,
+                candidateHosts = candidates
             )
+        }
     }
 }
 
@@ -230,10 +246,22 @@ class RemoteSessionController(
         // the receiver explicitly advertises that PIN auth is disabled.
         val pinAllowed = target.authModes.isEmpty() || target.authModes.any { it.equals("pin", ignoreCase = true) }
         val preferPin = target.pin.isNotBlank() && target.token.isBlank() && pinAllowed
+        val candidateHosts = (listOf(host) + target.candidateHosts)
+            .map { com.mediaremote.app.remote.domain.RemotePairingInfo.sanitizeHost(it) }
+            .filter {
+                it.isNotBlank() &&
+                    com.mediaremote.app.remote.domain.RemotePairingInfo.isLocalNetworkHost(it)
+            }
+            .distinct()
+        // Discovery/QR targets explicitly advertise the receiver's TLS mode;
+        // only manual entry inherits the last saved TLS choice.
+        val explicitTransport = target.authModes.isNotEmpty() || target.expectedFingerprint != null
         val merged = target.copy(
+            host = host,
             pin = target.pin.ifBlank { saved?.pin.orEmpty() },
             token = if (preferPin) "" else target.token.ifBlank { saved?.token.orEmpty() },
-            tls = target.tls || saved?.tls == true
+            tls = target.tls || (!explicitTransport && saved?.tls == true),
+            candidateHosts = candidateHosts
         )
         cancelReconnect()
         cancelConnectionJobs()
@@ -265,117 +293,129 @@ class RemoteSessionController(
         connectionJob = scope.launch {
             lifecycleMutex.withLock {
                 if (myGen != generation) return@withLock
-                // TOFU: TLS targets need an explicit user-accepted fingerprint
-                // before any authenticated traffic may be sent.
-                if (target.tls) {
-                    val trusted = secureStore.trustedFingerprint(target.connectionKey)
-                    val expected = target.expectedFingerprint?.let { RemoteTlsTrust.normalizeFingerprint(it) }
-                    val expectedConflict = trusted != null && expected != null &&
-                        !RemoteTlsTrust.fingerprintsEqual(trusted, expected)
-                    if (trusted == null || expectedConflict) {
-                        val http = httpClientFactory(emptySet())
-                        val info = http.fetchPairingInfo(target.baseUrl, target.expectedFingerprint)
-                        val fingerprint = info.observedFingerprint ?: info.info?.certificateFingerprint
-                        if (myGen != generation) return@withLock
-                        if (info.errorCode != null && fingerprint == null) {
-                            fail(info.errorCode, info.errorMessage ?: "Pairing info unavailable.")
-                            return@withLock
+                // Try every LAN address advertised by this receiver (DHCP or
+                // multiple network interfaces) until one accepts the connection.
+                val hosts = (listOf(target.host) + target.candidateHosts).distinct()
+                var connectedTarget: RemoteConnectionTarget? = null
+                var lastOpenError = ""
+                var lastTofuError: Pair<String?, String?>? = null
+                for (host in hosts) {
+                    if (myGen != generation) return@withLock
+                    val candidate = if (host == target.host) target else target.copy(host = host)
+                    // TOFU: TLS targets need an explicit user-accepted fingerprint
+                    // before any authenticated traffic may be sent. If this
+                    // candidate's pairing-info is unreachable, try the next LAN
+                    // address before surfacing an error.
+                    if (candidate.tls) {
+                        when (ensureTofuTrusted(candidate, myGen)) {
+                            TofuOutcome.TRUSTED -> Unit
+                            TofuOutcome.PROMPTED -> return@withLock
+                            TofuOutcome.FAILED -> {
+                                lastTofuError = _state.value.lastErrorCode to _state.value.lastError
+                                continue
+                            }
                         }
-                        if (fingerprint == null) {
-                            fail(RemoteProtocol.TOFU_REQUIRED, "The receiver did not present a TLS fingerprint.")
-                            return@withLock
+                    }
+
+                    // Pin only this receiver's accepted certificate, never the
+                    // union of fingerprints accepted for other receivers.
+                    val expected = candidate.expectedFingerprint?.let { RemoteTlsTrust.normalizeFingerprint(it) }
+                    val trustedForHost = secureStore.trustedFingerprint(candidate.connectionKey)
+                    val pinned = when {
+                        trustedForHost != null -> setOf(trustedForHost)
+                        expected != null && secureStore.allTrustedFingerprints()
+                            .any { RemoteTlsTrust.fingerprintsEqual(it, expected) } -> setOf(expected)
+                        else -> emptySet()
+                    }
+                    httpClient = httpClientFactory(pinned)
+                    if (transport.open(candidate.webSocketUrl, httpClient.webSocketClient())) {
+                        connectedTarget = candidate
+                        break
+                    }
+                    lastOpenError = transport.lastOpenError()?.trim().orEmpty()
+                }
+                if (myGen != generation) return@withLock
+                val active = connectedTarget ?: target
+                activeTarget = active
+                _state.value = _state.value.copy(
+                    serverAddress = "${RemoteProtocol.formatHost(active.host)}:${active.port}"
+                )
+                if (connectedTarget == null) {
+                    if (lastTofuError != null && lastOpenError.isBlank()) {
+                        val (code, detail) = lastTofuError
+                        if (isReconnect) {
+                            _state.value = _state.value.copy(lastErrorCode = code, lastError = detail)
+                            scheduleReconnect(active)
+                        } else {
+                            fail(code ?: "NETWORK_ERROR", detail ?: "Could not verify the receiver.")
                         }
-                        val normalized = RemoteTlsTrust.normalizeFingerprint(fingerprint)
-                        val infoFingerprint = info.info?.certificateFingerprint?.let {
-                            RemoteTlsTrust.normalizeFingerprint(it)
-                        }
-                        if (normalized != null && (
-                                (infoFingerprint != null && !RemoteTlsTrust.fingerprintsEqual(infoFingerprint, normalized)) ||
-                                (expected != null && !RemoteTlsTrust.fingerprintsEqual(expected, normalized))
-                            )
-                        ) {
-                            fail(RemoteProtocol.TOFU_REQUIRED, info.errorMessage ?: "Certificate fingerprint mismatch.")
-                            return@withLock
-                        }
-                        _state.value = _state.value.copy(
-                            status = RemoteStatus.ERROR,
-                            lastErrorCode = RemoteProtocol.TOFU_REQUIRED,
-                            lastError = if (expectedConflict) {
-                                "The saved receiver certificate changed. Verify the new fingerprint to continue."
-                            } else {
-                                "Verify the receiver certificate fingerprint to continue."
-                            },
-                            pendingTofu = TofuRequest(
-                                host = target.host,
-                                port = target.port,
-                                connectionKey = target.connectionKey,
-                                fingerprint = normalized ?: fingerprint,
-                                serverName = info.info?.name?.ifBlank { target.displayName } ?: target.displayName
-                            )
-                        )
                         return@withLock
                     }
-                }
-
-                // Pin only this receiver's accepted certificate, never the union
-                // of fingerprints accepted for other receivers.
-                httpClient = httpClientFactory(
-                    secureStore.trustedFingerprint(target.connectionKey)?.let { setOf(it) } ?: emptySet()
-                )
-                val opened = transport.open(target.webSocketUrl, httpClient.webSocketClient())
-                if (myGen != generation) return@withLock
-                if (!opened) {
-                    val detail = transport.lastOpenError()?.trim().orEmpty()
-                    val message = if (target.tls) {
-                        "Could not reach the PC securely at ${target.host}:${target.port}." +
+                    val message = if (active.tls) {
+                        "Could not reach the PC securely at ${active.host}:${active.port}." +
                             " Check the address, port, LAN access and certificate. " +
                             "If the PC certificate changed, scan a fresh QR code." +
                             " Enable LAN access in desktop Settings → Remote Controls if it is off." +
-                            detail.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                            lastOpenError.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
                     } else {
-                        "Could not reach the PC at ${target.host}:${target.port}." +
+                        "Could not reach the PC at ${active.host}:${active.port}." +
                             " Check the address and port, that Remote Control is running on the PC, " +
                             "and that LAN access is enabled in desktop Settings → Remote Controls." +
-                            detail.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                            lastOpenError.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
                     }
                     if (isReconnect) {
+                        if (_state.value.reconnectAttempt < 2) {
+                            val moved = discoverMovedReceiver(active)
+                            if (myGen != generation) return@withLock
+                            if (moved != null) {
+                                activeTarget = moved
+                                _state.value = _state.value.copy(
+                                    lastErrorCode = "NETWORK_ERROR",
+                                    lastError = "The PC's network address changed to ${moved.host}. Reconnecting..."
+                                )
+                                scheduleReconnect(moved)
+                                return@withLock
+                            }
+                        }
                         _state.value = _state.value.copy(
                             lastErrorCode = "NETWORK_ERROR",
                             lastError = message
                         )
-                        scheduleReconnect(target)
+                        scheduleReconnect(active)
                     } else {
                         fail("NETWORK_ERROR", message)
                     }
                     return@withLock
                 }
-                startCollector(myGen, target)
+                startCollector(myGen, active)
                 rateLimiter.reset()
                 val hello = awaitHello(myGen)
                 if (myGen != generation) return@withLock
                 if (hello == null) {
-                    if (_state.value.status == RemoteStatus.CONNECTING) {
+                    if (_state.value.status == RemoteStatus.CONNECTING ||
+                        _state.value.status == RemoteStatus.RECONNECTING
+                    ) {
                         val message = "The receiver did not complete the WebSocket handshake." +
                             " Check that the PC Remote Control receiver is running."
                         if (isReconnect) {
                             _state.value = _state.value.copy(lastErrorCode = "NETWORK_ERROR", lastError = message)
-                            scheduleReconnect(target)
+                            scheduleReconnect(active)
                         } else {
                             fail("NETWORK_ERROR", message)
                         }
                     }
                     return@withLock
                 }
-                val modes = hello.authModes.ifEmpty { target.authModes }
+                val modes = hello.authModes.ifEmpty { active.authModes }
                 _state.value = _state.value.copy(
                     status = RemoteStatus.AUTHENTICATING,
                     authModes = modes,
-                    tls = hello.tls || target.tls,
+                    tls = hello.tls || active.tls,
                     serverVersion = hello.version.ifBlank { _state.value.serverVersion },
-                    serverName = hello.launcher?.name?.ifBlank { target.displayName }
-                        ?: target.displayName.ifBlank { target.host }
+                    serverName = hello.launcher?.name?.ifBlank { active.displayName }
+                        ?: active.displayName.ifBlank { active.host }
                 )
-                val request = chooseAuth(target, modes)
+                val request = chooseAuth(active, modes)
                 if (request == null) {
                     collectorJob?.cancel()
                     collectorJob = null
@@ -394,7 +434,7 @@ class RemoteSessionController(
                             lastErrorCode = "NETWORK_ERROR",
                             lastError = "The connection to the PC closed before authentication."
                         )
-                        scheduleReconnect(target)
+                        scheduleReconnect(active)
                     } else {
                         fail("NETWORK_ERROR", "The connection to the PC closed before authentication.")
                     }
@@ -411,11 +451,110 @@ class RemoteSessionController(
         }
     }
 
+    /**
+     * Follows a saved receiver when DHCP assigns a new IP: matches the stable
+     * desktop instance id via UDP discovery and carries over credentials plus
+     * the already-accepted TLS fingerprint so trust is preserved.
+     */
+    private suspend fun discoverMovedReceiver(target: RemoteConnectionTarget): RemoteConnectionTarget? {
+        val saved = secureStore.loadConnection(target.host, target.port) ?: return null
+        val desiredId = saved.serverId
+        val found = try {
+            kotlinx.coroutines.withTimeoutOrNull(3_500L) {
+                discoveryDataSource.discover().firstOrNull { d ->
+                    d.port == target.port && d.tls == target.tls &&
+                        (desiredId.isBlank() || d.id == desiredId)
+                }
+            }
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        if (found.host == target.host || !com.mediaremote.app.remote.domain.RemotePairingInfo.isLocalNetworkHost(found.host)) {
+            return null
+        }
+        val trusted = secureStore.trustedFingerprint(target.connectionKey)
+        return target.copy(
+            host = found.host,
+            pin = target.pin.ifBlank { saved.pin },
+            token = target.token.ifBlank { saved.token },
+            displayName = found.name.ifBlank { target.displayName },
+            authModes = found.auth.ifEmpty { target.authModes },
+            expectedFingerprint = trusted ?: target.expectedFingerprint,
+            candidateHosts = listOf(found.host)
+        )
+    }
+
+    /**
+     * Verifies TLS trust before opening an authenticated WebSocket.
+     * [TofuOutcome.FAILED] means this candidate address is unreachable (the
+     * caller may try other advertised LAN addresses); [TofuOutcome.PROMPTED]
+     * means the user must accept or reject the fingerprint before continuing.
+     */
+    private suspend fun ensureTofuTrusted(target: RemoteConnectionTarget, myGen: Int): TofuOutcome {
+        val trusted = secureStore.trustedFingerprint(target.connectionKey)
+        val expected = target.expectedFingerprint?.let { RemoteTlsTrust.normalizeFingerprint(it) }
+        val expectedConflict = trusted != null && expected != null &&
+            !RemoteTlsTrust.fingerprintsEqual(trusted, expected)
+        // The QR fingerprint of an already-accepted receiver is trusted on its
+        // other LAN addresses as well (DHCP/multi-interface), without prompting
+        // again for the exact same certificate.
+        if (expected != null && !expectedConflict &&
+            secureStore.allTrustedFingerprints().any { RemoteTlsTrust.fingerprintsEqual(it, expected) }
+        ) {
+            secureStore.trustFingerprint(target.connectionKey, expected)
+            return TofuOutcome.TRUSTED
+        }
+        if (trusted != null && !expectedConflict) return TofuOutcome.TRUSTED
+
+        val http = httpClientFactory(emptySet())
+        val info = http.fetchPairingInfo(target.baseUrl, target.expectedFingerprint)
+        val fingerprint = info.observedFingerprint ?: info.info?.certificateFingerprint
+        if (myGen != generation) return TofuOutcome.FAILED
+        if (info.errorCode != null && fingerprint == null) {
+            fail(info.errorCode, info.errorMessage ?: "Pairing info unavailable.")
+            return TofuOutcome.FAILED
+        }
+        if (fingerprint == null) {
+            fail(RemoteProtocol.TOFU_REQUIRED, "The receiver did not present a TLS fingerprint.")
+            return TofuOutcome.FAILED
+        }
+        val normalized = RemoteTlsTrust.normalizeFingerprint(fingerprint)
+        val infoFingerprint = info.info?.certificateFingerprint?.let {
+            RemoteTlsTrust.normalizeFingerprint(it)
+        }
+        if (normalized != null && (
+                (infoFingerprint != null && !RemoteTlsTrust.fingerprintsEqual(infoFingerprint, normalized)) ||
+                (expected != null && !RemoteTlsTrust.fingerprintsEqual(expected, normalized))
+            )
+        ) {
+            fail(RemoteProtocol.TOFU_REQUIRED, info.errorMessage ?: "Certificate fingerprint mismatch.")
+            return TofuOutcome.PROMPTED
+        }
+        _state.value = _state.value.copy(
+            status = RemoteStatus.ERROR,
+            lastErrorCode = RemoteProtocol.TOFU_REQUIRED,
+            lastError = if (expectedConflict) {
+                "The saved receiver certificate changed. Verify the new fingerprint to continue."
+            } else {
+                "Verify the receiver certificate fingerprint to continue."
+            },
+            pendingTofu = TofuRequest(
+                host = target.host,
+                port = target.port,
+                connectionKey = target.connectionKey,
+                fingerprint = normalized ?: fingerprint,
+                serverName = info.info?.name?.ifBlank { target.displayName } ?: target.displayName
+            )
+        )
+        return TofuOutcome.PROMPTED
+    }
+
 
     private suspend fun awaitHello(myGen: Int): com.mediaremote.app.remote.domain.RemoteHello? {
         val deadline = clock() + RemoteProtocol.WS_CONNECT_TIMEOUT_MS
         while (clock() < deadline && myGen == generation && transport.isOpen &&
-            _state.value.status == RemoteStatus.CONNECTING
+            (_state.value.status == RemoteStatus.CONNECTING ||
+                _state.value.status == RemoteStatus.RECONNECTING)
         ) {
             val event = eventChannel.receiveOrNull(200)
             if (event is RemoteServerEvent.Hello) return event.hello
@@ -472,6 +611,7 @@ class RemoteSessionController(
                         // Handshake messages are consumed exactly once by
                         // awaitHello/awaitReady in launchConnection.
                         val handshake = _state.value.status == RemoteStatus.CONNECTING ||
+                            _state.value.status == RemoteStatus.RECONNECTING ||
                             _state.value.status == RemoteStatus.AUTHENTICATING
                         if (handshake) eventChannel.trySend(event)
                     }
@@ -563,7 +703,8 @@ class RemoteSessionController(
                 token = token.orEmpty(),
                 pin = pin,
                 embyAccessToken = embyToken,
-                expiresAt = ready.expiresAt ?: existing?.expiresAt.orEmpty()
+                expiresAt = ready.expiresAt ?: existing?.expiresAt.orEmpty(),
+                serverId = ready.id.ifBlank { existing?.serverId.orEmpty() }
             )
         )
         _state.value = _state.value.copy(
@@ -585,11 +726,8 @@ class RemoteSessionController(
         startPing()
     }
 
-    private fun RemoteReady.authModes(): List<String> = when (authMode) {
-        "emby" -> listOf("emby", "token", "pin")
-        "pin" -> listOf("pin", "token", "emby")
-        else -> _state.value.authModes
-    }
+    /** Use the receiver's advertised auth modes instead of inventing capabilities. */
+    private fun RemoteReady.authModes(): List<String> = _state.value.authModes
 
     private fun handleProtocolError(error: com.mediaremote.app.remote.domain.RemoteError, target: RemoteConnectionTarget) {
         val code = error.code
@@ -603,14 +741,21 @@ class RemoteSessionController(
                     activeTarget = target.copy(token = "")
                 }
                 stopSession()
+                val savedPin = secureStore.loadConnection(target.host, target.port)?.pin?.trim().orEmpty()
                 _state.value = _state.value.copy(
                     status = RemoteStatus.ERROR,
                     lastErrorCode = code,
                     lastError = text,
                     hasSavedToken = false,
-                    hasSavedPin = secureStore.loadConnection(target.host, target.port)?.pin?.isNotBlank() == true
+                    hasSavedPin = savedPin.isNotBlank()
                 )
                 notify(text, isError = true)
+                // A saved PIN lets us recover automatically when a token expires
+                // or the desktop restarted with a fresh session store. A stale
+                // PIN fails with AUTH_FAILED and surfaces the pairing form.
+                if (savedPin.isNotBlank()) {
+                    scheduleReconnect(target.copy(token = "", pin = savedPin))
+                }
             }
             RemoteErrorMessages.DEVICE_DISCONNECTED, RemoteErrorMessages.SERVER_SHUTDOWN -> {
                 stopSession()

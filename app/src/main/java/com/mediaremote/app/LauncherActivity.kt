@@ -8,7 +8,9 @@ import android.os.Bundle
 import android.view.ViewTreeObserver
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -46,7 +48,9 @@ import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,6 +82,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -218,6 +223,68 @@ fun LauncherRoot(launcher: LauncherViewModel = viewModel()) {
     val openRemote = remember(context) { { startRemote(context) } }
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    // Passphrase-protected credential transfer (SAF file picker + encrypted payload).
+    var pendingExport by remember { mutableStateOf<CredentialSnapshot?>(null) }
+    var pendingImportText by remember { mutableStateOf<String?>(null) }
+    var transferPassphrase by remember { mutableStateOf("") }
+    var transferPassphraseForExport by remember { mutableStateOf("") }
+    var transferError by remember { mutableStateOf("") }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val snapshot = pendingExport
+        val passphrase = transferPassphraseForExport
+        pendingExport = null
+        transferPassphraseForExport = ""
+        transferPassphrase = ""
+        transferError = ""
+        if (uri == null || snapshot == null) return@rememberLauncherForActivityResult
+        try {
+            val encrypted = CredentialTransfer.export(snapshot, passphrase)
+            context.contentResolver.openOutputStream(uri)?.use {
+                it.write(encrypted.toByteArray(Charsets.UTF_8))
+            } ?: throw IllegalStateException("Could not open the selected file.")
+            Toast.makeText(context, "Credentials exported with passphrase protection.", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(context, e.message ?: "Credential export failed.", Toast.LENGTH_LONG).show()
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Could not read the selected file.")
+            if (bytes.size > CredentialTransfer.MAX_FILE_BYTES) {
+                throw IllegalStateException("This credentials file is too large.")
+            }
+            pendingImportText = String(bytes, Charsets.UTF_8)
+            transferPassphrase = ""
+            transferError = ""
+        } catch (e: Exception) {
+            Toast.makeText(context, e.message ?: "Credential import failed.", Toast.LENGTH_LONG).show()
+        }
+    }
+    val requestExport = {
+        val snapshot = (context.applicationContext as? EmbyLauncherApp)?.container?.sessionStore?.exportSnapshot()
+        if (snapshot == null || (snapshot.profiles.isEmpty() && snapshot.remembered == null)) {
+            Toast.makeText(context, "No saved accounts to export.", Toast.LENGTH_SHORT).show()
+        } else {
+            pendingExport = snapshot
+            pendingImportText = null
+            transferPassphrase = ""
+            transferError = ""
+        }
+    }
+    val requestImport = {
+        pendingExport = null
+        pendingImportText = null
+        transferPassphrase = ""
+        transferError = ""
+        importLauncher.launch(arrayOf("application/json", "*/*"))
+    }
+
     // Reconnect automatically when the app returns to the foreground while a
     // saved session is offline (common after changing networks or server IPs).
     DisposableEffect(lifecycleOwner, launcher) {
@@ -278,6 +345,91 @@ fun LauncherRoot(launcher: LauncherViewModel = viewModel()) {
                         .fillMaxSize()
                         .pointerInput(Unit) { detectTapGestures { } }
                 ) {
+                    if (pendingExport != null || pendingImportText != null) {
+                        AlertDialog(
+                            onDismissRequest = {
+                                pendingExport = null
+                                pendingImportText = null
+                                transferPassphrase = ""
+                                transferError = ""
+                            },
+                            title = {
+                                Text(if (pendingExport != null) "Export Credentials" else "Import Credentials")
+                            },
+                            text = {
+                                Column {
+                                    Text(
+                                        text = "Choose a passphrase of at least ${CredentialTransfer.MIN_PASSPHRASE_LENGTH} characters to " +
+                                            (if (pendingExport != null) "encrypt your saved accounts." else "decrypt the credentials file."),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = EmbyDesign.colors.textSecondary
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedTextField(
+                                        value = transferPassphrase,
+                                        onValueChange = {
+                                            transferPassphrase = it
+                                            transferError = ""
+                                        },
+                                        label = { Text("Export passphrase") },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (transferError.isNotBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = transferError,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = EmbyDesign.colors.error
+                                        )
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    enabled = transferPassphrase.length >= CredentialTransfer.MIN_PASSPHRASE_LENGTH,
+                                    onClick = {
+                                        val passphrase = transferPassphrase
+                                        val exportSnapshot = pendingExport
+                                        val importText = pendingImportText
+                                        if (exportSnapshot != null) {
+                                            transferPassphraseForExport = passphrase
+                                            transferPassphrase = ""
+                                            exportLauncher.launch(CredentialTransfer.suggestedFileName())
+                                        } else if (importText != null) {
+                                            try {
+                                                val restored = CredentialTransfer.import(importText, passphrase)
+                                                val count = (context.applicationContext as? EmbyLauncherApp)
+                                                    ?.container?.sessionStore?.restoreSnapshot(restored) ?: 0
+                                                pendingImportText = null
+                                                transferPassphrase = ""
+                                                transferError = ""
+                                                launcher.restore()
+                                                Toast.makeText(
+                                                    context,
+                                                    "Imported $count saved account(s) without removing existing data.",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            } catch (e: Exception) {
+                                                transferError = e.message ?: "Incorrect passphrase or invalid file."
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text(if (pendingExport != null) "Continue" else "Import")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    pendingExport = null
+                                    pendingImportText = null
+                                    transferPassphrase = ""
+                                    transferError = ""
+                                }) { Text("Cancel") }
+                            }
+                        )
+                    }
                     when (state) {
                         SessionState.Loading -> Box(
                             Modifier
@@ -307,7 +459,9 @@ fun LauncherRoot(launcher: LauncherViewModel = viewModel()) {
                         )
                         is SessionState.NoSession, is SessionState.Expired -> AuthScreen(
                             viewModel = launcher,
-                            onOpenRemote = openRemote
+                            onOpenRemote = openRemote,
+                            onExportCredentials = requestExport,
+                            onImportCredentials = requestImport
                         )
                         is SessionState.Offline -> OfflineScreen(state, launcher, openRemote)
                         is SessionState.Error -> ErrorScreen(state, launcher, openRemote)

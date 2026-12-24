@@ -402,6 +402,7 @@ data class RemoteReady(
     val playback: RemotePlayback? = null,
     val launcher: RemoteLauncher? = null,
     val service: String = "",
+    val id: String = "",
     val version: String = ""
 ) {
     override fun toString(): String =
@@ -468,7 +469,7 @@ object RemoteErrorMessages {
         return when (code) {
             AUTH_REQUIRED -> serverMessage.ifEmpty { "Sign-in required. Choose a pairing method." }
             AUTH_FAILED -> serverMessage.ifEmpty { "Incorrect PIN or credentials. Check them and try again." }
-            AUTH_EXPIRED -> serverMessage.ifEmpty { "Remote session expired. Sign in again with your PIN or scan a fresh QR code." }
+            AUTH_EXPIRED -> serverMessage.ifEmpty { "Remote session expired or the pairing PIN changed. Enter the current 8-digit PIN or scan a fresh QR code." }
             RATE_LIMITED -> serverMessage.ifEmpty { "Too many requests. Wait a moment and try again." }
             BAD_REQUEST -> serverMessage.ifEmpty { "The receiver could not read that request." }
             UNKNOWN_COMMAND -> serverMessage.ifEmpty { "That control is not enabled on the receiver." }

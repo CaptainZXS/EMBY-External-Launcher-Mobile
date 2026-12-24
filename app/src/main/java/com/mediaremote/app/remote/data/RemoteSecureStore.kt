@@ -27,6 +27,7 @@ class RemoteSecureStore(context: Context) : RemoteSecretStorage {
             .put("pin", connection.pin)
             .put("embyAccessToken", connection.embyAccessToken)
             .put("expiresAt", connection.expiresAt)
+            .put("serverId", connection.serverId)
         val key = connectionKey(connection.host, connection.port)
         val ok = secrets.put(entryKey(key), obj.toString())
         if (ok) meta.edit().putString(KEY_LAST_CONNECTION, key).apply()
@@ -116,7 +117,8 @@ class RemoteSecureStore(context: Context) : RemoteSecretStorage {
                 token = obj.optString("token", ""),
                 pin = obj.optString("pin", ""),
                 embyAccessToken = obj.optString("embyAccessToken", ""),
-                expiresAt = obj.optString("expiresAt", "")
+                expiresAt = obj.optString("expiresAt", ""),
+                serverId = obj.optString("serverId", "")
             )
         } catch (_: Exception) {
             null

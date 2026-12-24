@@ -203,6 +203,7 @@ object RemoteJson {
                     playback = nullableObject(obj, "playback")?.let(::playback),
                     launcher = launcher(obj),
                     service = text(obj, "service"),
+                    id = text(obj, "id"),
                     version = text(obj, "version")
                 )
             )

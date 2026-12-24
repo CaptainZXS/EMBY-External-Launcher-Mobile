@@ -312,6 +312,9 @@ class SessionReliabilityTest {
             }
             return true
         }
+
+        override fun saveRememberedCredentials(serverUrl: String, username: String, password: String): Boolean = true
+        override fun clearRememberedCredentials() = Unit
     }
 
     private class FakePreferenceStore : PreferenceStore {

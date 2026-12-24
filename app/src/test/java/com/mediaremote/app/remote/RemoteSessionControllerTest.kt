@@ -99,6 +99,25 @@ class RemoteSessionControllerTest {
     }
 
     @Test
+    fun reconnectHandshakeSendsAuthWhileStatusIsReconnecting() {
+        transport.onAuth = { emitReady() }
+        secrets.saveConnection(
+            RemoteStoredConnection("192.168.1.42", 8765, false, "http", "pin", pin = "48291734")
+        )
+        // Saved-session restore and automatic Wi-Fi recovery both use isReconnect=true,
+        // which sets status RECONNECTING before hello/auth/ready.
+        controller.start()
+        transport.emitHello()
+        assertTrue(
+            "Reconnect handshake must authenticate: ${controller.state.value}",
+            controller.state.value.isConnected
+        )
+        val auth = JSONObject(transport.sent.first())
+        assertEquals("auth", auth.getString("type"))
+        assertEquals("48291734", auth.getString("pin"))
+    }
+
+    @Test
     fun tokenAuthResumeAndExpiryClearsToken() {
         transport.autoHello = true
         secrets.saveConnection(

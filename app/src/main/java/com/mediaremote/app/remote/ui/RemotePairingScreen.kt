@@ -79,6 +79,10 @@ internal fun RemotePairingScreen(
     var pin by remember { mutableStateOf("") }
     var useTls by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
+    var embyUsername by remember { mutableStateOf("") }
+    var embyPassword by remember { mutableStateOf("") }
+    var embyServerUrl by remember { mutableStateOf("") }
+    var embyError by remember { mutableStateOf<String?>(null) }
     var selectedReceiver by remember { mutableStateOf<RemoteDiscovery?>(null) }
     val pinFocus = remember { FocusRequester() }
 
@@ -341,6 +345,70 @@ internal fun RemotePairingScreen(
                                                     authModes = selected?.auth.orEmpty()
                                                 )
                                             )
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+
+                item(key = "emby") {
+                    RemoteSectionCard(
+                        title = "Sign in with Emby",
+                        subtitle = "Authenticate with your Emby account when PIN pairing is disabled on the PC. Your password is never stored."
+                    ) {
+                        OutlinedTextField(
+                            value = embyUsername,
+                            onValueChange = { embyUsername = it; embyError = null },
+                            label = { Text("Emby username") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = remoteTextFieldColors()
+                        )
+                        OutlinedTextField(
+                            value = embyPassword,
+                            onValueChange = { embyPassword = it; embyError = null },
+                            label = { Text("Emby password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = remoteTextFieldColors()
+                        )
+                        OutlinedTextField(
+                            value = embyServerUrl,
+                            onValueChange = { embyServerUrl = it; embyError = null },
+                            label = { Text("Emby server URL (optional)") },
+                            placeholder = { Text("http://192.168.1.10:8096") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = remoteTextFieldColors()
+                        )
+                        embyError?.let { RemoteInfoBanner(it, isError = true) }
+                        RemoteActionButton(
+                            label = "Sign in with Emby",
+                            onClick = {
+                                when (val parsed = RemoteAddressParser.parse(host, port, useTls)) {
+                                    is RemoteAddressParseResult.Invalid -> embyError = parsed.message
+                                    is RemoteAddressParseResult.Valid -> {
+                                        if (embyUsername.isBlank() || embyPassword.isEmpty()) {
+                                            embyError = "Enter your Emby username and password."
+                                        } else {
+                                            embyError = null
+                                            vm.stopDiscovery()
+                                            vm.connect(
+                                                RemoteConnectionTarget(
+                                                    host = parsed.address.host,
+                                                    port = parsed.address.port,
+                                                    tls = parsed.address.tls,
+                                                    displayName = selectedReceiver?.name.orEmpty(),
+                                                    authModes = selectedReceiver?.auth.orEmpty(),
+                                                    embyServerUrl = embyServerUrl.trim(),
+                                                    username = embyUsername.trim(),
+                                                    password = embyPassword
+                                                )
+                                            )
+                                            embyPassword = ""
                                         }
                                     }
                                 }

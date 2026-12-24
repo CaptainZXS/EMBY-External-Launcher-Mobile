@@ -10,7 +10,9 @@ data class RemoteStoredConnection(
     val token: String = "",
     val pin: String = "",
     val embyAccessToken: String = "",
-    val expiresAt: String = ""
+    val expiresAt: String = "",
+    /** Stable desktop receiver instance id used to follow DHCP address changes. */
+    val serverId: String = ""
 )
 
 /** Storage boundary for pairing secrets and TOFU fingerprints (Keystore in production). */
