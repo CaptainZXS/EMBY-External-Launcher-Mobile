@@ -315,13 +315,6 @@ class ShortsViewModel(
         controller?.endRewind()
     }
 
-    /** Global Skip Intro: seek forward by the configured duration (never past the end). */
-    fun skipIntro() {
-        val config = preferences.skipIntro.value
-        if (!config.enabled) return
-        controller?.skipForward(config.seconds * 1_000L)
-    }
-
     fun smartChaptersFor(itemId: String?): List<SmartChapter> {
         val session = activeSmartSession() ?: return emptyList()
         if (itemId == null) return emptyList()

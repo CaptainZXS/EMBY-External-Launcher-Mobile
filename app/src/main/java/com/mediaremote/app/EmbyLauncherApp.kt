@@ -336,6 +336,18 @@ class AppPreferences(
         get() = store.getBoolean(KEY_REMEMBER_ME, true)
         set(value) { store.putBoolean(KEY_REMEMBER_ME, value) }
 
+    /**
+     * Upgrades from builds where automatic audio analysis defaulted to true:
+     * clear the persisted opt-in once so existing installs stop launching
+     * background MediaCodec decoding during library playback.
+     */
+    init {
+        if (!store.getBoolean(KEY_SMART_CHAPTERS_AUTO_ANALYZE_MIGRATED, false)) {
+            store.putBoolean(KEY_SMART_CHAPTERS_AUTO_ANALYZE, SmartChaptersSettings.DEFAULT_AUTO_ANALYZE)
+            store.putBoolean(KEY_SMART_CHAPTERS_AUTO_ANALYZE_MIGRATED, true)
+        }
+    }
+
     /** Application-owned Smart Chapters analysis preferences. */
     private val _smartChapters = MutableStateFlow(
         SmartChaptersSettings(
@@ -732,6 +744,7 @@ class AppPreferences(
         private const val KEY_SKIP_INTRO_SECONDS = "skip_intro_seconds"
         private const val KEY_SMART_CHAPTERS_ENABLED = "smart_chapters_enabled"
         private const val KEY_SMART_CHAPTERS_AUTO_ANALYZE = "smart_chapters_auto_analyze"
+        private const val KEY_SMART_CHAPTERS_AUTO_ANALYZE_MIGRATED = "smart_chapters_auto_analyze_migrated_v204"
         private const val KEY_SMART_CHAPTERS_SENSITIVITY = "smart_chapters_sensitivity"
         private const val KEY_SMART_CHAPTERS_MIN_SPACING = "smart_chapters_min_spacing_seconds"
         private const val KEY_NAV_LAYOUT = "nav_layout_v1"

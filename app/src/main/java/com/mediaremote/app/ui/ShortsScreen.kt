@@ -605,18 +605,6 @@ private fun ShortsFeed(
                 )
             }
 
-            if (state.skipIntro.enabled && player.activeItemId == currentEntry.item.id &&
-                player.error == null && !player.ended && player.durationMs > 1_000L
-            ) {
-                ShortsSkipIntroButton(
-                    label = "Skip Intro · ${SkipIntroRules.formatDuration(state.skipIntro.seconds)}",
-                    onClick = { viewModel.skipIntro() },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .windowInsetsPadding(WindowInsets.displayCutout)
-                        .padding(bottom = if (fullscreen) EmbyDesign.spacing.lg else bottomInset + 96.dp)
-                )
-            }
         }
     }
     if (chaptersDialog && currentEntry != null) {
@@ -743,42 +731,6 @@ private fun ShortsCinemaIconButton(
                 contentDescription = null,
                 tint = if (enabled) tint else tint.copy(alpha = 0.45f),
                 modifier = Modifier.size((size * 0.5f).coerceIn(18.dp, 22.dp))
-            )
-        }
-    }
-}
-
-/** Persistent Skip Intro pill shared by vertical and horizontal Shorts feeds. */
-@Composable
-private fun ShortsSkipIntroButton(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    GlassSurface(
-        modifier = modifier,
-        level = GlassLevel.FAB,
-        shape = RoundedCornerShape(EmbyDesign.radius.pill),
-        onClick = onClick,
-        onClickLabel = label
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                maxLines = 1
-            )
-            Icon(
-                imageVector = Icons.Rounded.FastForward,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
             )
         }
     }
@@ -1994,18 +1946,6 @@ private fun ShortsLandscapeFeed(
                 )
             }
 
-            if (state.skipIntro.enabled && !controlsLocked && player.activeItemId == currentEntry.item.id &&
-                player.error == null && !player.ended && player.durationMs > 1_000L
-            ) {
-                ShortsSkipIntroButton(
-                    label = "Skip Intro · ${SkipIntroRules.formatDuration(state.skipIntro.seconds)}",
-                    onClick = { viewModel.skipIntro() },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .windowInsetsPadding(WindowInsets.displayCutout)
-                        .padding(end = EmbyDesign.spacing.lg, bottom = bottomInset + 64.dp)
-                )
-            }
         }
 
         // Transient confirmation for favorite and playlist actions.

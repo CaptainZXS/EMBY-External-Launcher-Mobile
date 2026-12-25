@@ -2,6 +2,7 @@ package com.mediaremote.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,6 +38,18 @@ class SkipIntroRulesTest {
         assertFalse(SkipIntroRules.shouldShow(false, 120_000L, 0L))
         assertFalse(SkipIntroRules.shouldShow(true, 0L, 0L))
         assertFalse(SkipIntroRules.shouldShow(true, 120_000L, 119_500L))
+    }
+
+    @Test
+    fun autoSkipUsesConfiguredDurationOnlyAtPlaybackStart() {
+        assertEquals(90_000L, SkipIntroRules.autoSkipTargetMs(true, 90, 600_000L, 0L))
+        assertEquals(30_000L, SkipIntroRules.autoSkipTargetMs(true, 30, 600_000L, 500L))
+        assertNull(SkipIntroRules.autoSkipTargetMs(false, 30, 600_000L, 0L))
+        assertNull(SkipIntroRules.autoSkipTargetMs(true, 30, 600_000L, 5_000L))
+        assertNull(SkipIntroRules.autoSkipTargetMs(true, 30, 0L, 0L))
+        assertNull(SkipIntroRules.autoSkipTargetMs(true, 60, 60_000L, 0L))
+        assertNull(SkipIntroRules.autoSkipTargetMs(true, 60, 60_500L, 0L))
+        assertEquals(60_000L, SkipIntroRules.autoSkipTargetMs(true, 60, 70_000L, 0L))
     }
 
     @Test

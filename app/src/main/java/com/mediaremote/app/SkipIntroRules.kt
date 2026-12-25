@@ -19,6 +19,22 @@ object SkipIntroRules {
         return if (durationMs > 0L) target.coerceAtMost(durationMs) else target
     }
 
+    /**
+     * Direct, automatic skip target applied from the already-configured Settings
+     * value when playback starts from the beginning. Returns null when disabled,
+     * resuming mid-stream, duration is unknown, or the jump would reach the end.
+     */
+    fun autoSkipTargetMs(
+        enabled: Boolean,
+        skipSeconds: Int,
+        durationMs: Long,
+        startPositionMs: Long
+    ): Long? {
+        if (!enabled || durationMs <= 1_000L || startPositionMs.coerceAtLeast(0L) > 1_000L) return null
+        val target = skipTargetMs(0L, skipSeconds, durationMs)
+        return if (target >= durationMs - 1_000L) null else target
+    }
+
     /** True while Skip Intro should remain visible during active playback. */
     fun shouldShow(enabled: Boolean, durationMs: Long, positionMs: Long): Boolean {
         if (!enabled || durationMs <= 1_000L) return false

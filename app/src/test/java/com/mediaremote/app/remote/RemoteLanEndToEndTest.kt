@@ -163,9 +163,10 @@ class RemoteLanEndToEndTest {
         }
     }
 
-    private fun waitForResults(expected: Int, label: String) {
+    private fun sendCommandAndWait(command: String, label: String) {
         val base = controller.state.value.resultCount
-        waitUntil(label) { it.resultCount >= base + expected && it.lastResultOk == true }
+        assertTrue("sendCommand failed for $command", controller.sendCommand(command))
+        waitUntil(label, 10_000) { it.resultCount >= base + 1 && it.lastResultOk == true }
     }
 
     @Test
@@ -224,8 +225,7 @@ class RemoteLanEndToEndTest {
 
         // 3. Every whitelisted Android remote command reaches and executes on the desktop.
         for (command in RemoteCommandCatalog.ALL) {
-            assertTrue("sendCommand failed for $command", controller.sendCommand(command))
-            waitForResults(1, "desktop command $command")
+            sendCommandAndWait(command, "desktop command $command")
         }
         for (command in RemoteCommandCatalog.ALL) {
             waitUntil("desktop execution log for $command", 3_000) { logText().contains("KEY $command") }
@@ -260,8 +260,7 @@ class RemoteLanEndToEndTest {
         }
         assertTrue(startHarness())
         waitUntil("automatic reconnect after desktop restart", 20_000) { it.isConnected }
-        assertTrue(controller.sendCommand(RemoteCommandCatalog.PLAY_TOGGLE))
-        waitForResults(1, "command after desktop service restart")
+        sendCommandAndWait(RemoteCommandCatalog.PLAY_TOGGLE, "command after desktop service restart")
         waitUntil("desktop log after restart", 3_000) { logText().contains("KEY play.toggle") }
         controller.disconnect()
     }

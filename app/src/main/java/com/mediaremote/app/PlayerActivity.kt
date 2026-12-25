@@ -229,6 +229,8 @@ class PlayerActivity : Activity(), Player.Listener {
     private var autoPlayNext = true
     private var skipIntroEnabled = SkipIntroRules.DEFAULT_ENABLED
     private var skipIntroSeconds = SkipIntroRules.DEFAULT_SECONDS
+    private var pendingIntroSkip = false
+    private var introSkipApplied = false
     private var isSeeking = false
     private var controlsVisible = true
     private var isImmersive = false
@@ -431,15 +433,15 @@ class PlayerActivity : Activity(), Player.Listener {
         val headers = mapOf(
             "X-Emby-Token" to session.accessToken,
             "X-Emby-Client" to "EMBY External Launcher Android",
-            "X-Emby-Client-Version" to "2.0.4",
+            "X-Emby-Client-Version" to "2.0.4.1",
             "X-Emby-Device-Name" to deviceName(),
             "X-Emby-Device-Id" to authClient.deviceId,
             "Accept" to "*/*",
-            "User-Agent" to "EMBY External Launcher Android/2.0.4 (Media3)"
+            "User-Agent" to "EMBY External Launcher Android/2.0.4.1 (Media3)"
         )
         val httpFactory = DefaultHttpDataSource.Factory()
             .setDefaultRequestProperties(headers)
-            .setUserAgent("EMBY External Launcher Android/2.0.4 (Media3)")
+            .setUserAgent("EMBY External Launcher Android/2.0.4.1 (Media3)")
             .setConnectTimeoutMs(9_000)
             .setReadTimeoutMs(18_000)
             .setAllowCrossProtocolRedirects(false)
@@ -516,7 +518,6 @@ class PlayerActivity : Activity(), Player.Listener {
             onSettings = { userAction { showPlaybackSettingsDialog() } },
             onSubtitles = { userAction { showSubtitleDialog() } },
             onFullscreen = { userAction { toggleFullscreen() } },
-            onSkipIntro = { userAction { skipIntro() } },
             onChapterPicker = { userAction { showChapterPickerDialog() } },
             onLock = { toggleLock() },
             onToggleControls = { toggleControls() }
@@ -660,6 +661,10 @@ class PlayerActivity : Activity(), Player.Listener {
         player.playWhenReady = true
         player.prepare()
         isPrepared = true
+        // Apply the already-configured Skip Intro directly on playback start
+        // from the beginning; resume positions are respected.
+        introSkipApplied = false
+        pendingIntroSkip = skipIntroEnabled && resumeMs <= 1_000L
         lastProgressReportAt = System.currentTimeMillis()
         reportPlaybackStart(resumeMs, paused = false)
         syncUiState()
@@ -854,7 +859,7 @@ class PlayerActivity : Activity(), Player.Listener {
             connection.setRequestProperty("X-Emby-Token", session.accessToken)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Accept-Encoding", "identity")
-            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.4 (Media3)")
+            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.4.1 (Media3)")
             if (method == "POST") {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -893,7 +898,7 @@ class PlayerActivity : Activity(), Player.Listener {
             connection.setRequestProperty("X-Emby-Token", session.accessToken)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.4 (Media3)")
+            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.4.1 (Media3)")
             val bytes = body.toString().toByteArray(Charsets.UTF_8)
             connection.setFixedLengthStreamingMode(bytes.size)
             connection.outputStream.use { it.write(bytes) }
@@ -1028,6 +1033,7 @@ class PlayerActivity : Activity(), Player.Listener {
                 isBuffering = false
                 showLoading(false)
                 hideError()
+                applyConfiguredIntroSkip()
             }
             Player.STATE_ENDED -> {
                 isBuffering = false
@@ -1269,9 +1275,10 @@ class PlayerActivity : Activity(), Player.Listener {
                     smartChapters = cached
                     updateChapterUi()
                 }
-                if (engine.settings.value.enabled && engine.settings.value.autoAnalyze) {
-                    engine.ensureAnalyzed(session, targetItemId, localUriText.ifBlank { null })
-                }
+                // Never launch background MediaExtractor/MediaCodec audio decoding
+                // while ExoPlayer is playing: it competes for codecs/memory and can
+                // crash the process on library-initiated playback. Analysis only
+                // runs from an explicit user action when playback is not active.
             } catch (_: Exception) { }
         }
     }
@@ -1348,9 +1355,22 @@ class PlayerActivity : Activity(), Player.Listener {
 
     private fun updateAdjacentButtons() = syncUiState()
 
-    private fun skipIntro() {
-        if (!skipIntroEnabled || !isPrepared) return
-        seekToPosition(SkipIntroRules.skipTargetMs(player.currentPosition, skipIntroSeconds, player.duration))
+    /** Applies the configured Skip Intro once when a video starts from the beginning. */
+    private fun applyConfiguredIntroSkip() {
+        if (!pendingIntroSkip || introSkipApplied || !isPrepared) return
+        introSkipApplied = true
+        pendingIntroSkip = false
+        val target = SkipIntroRules.autoSkipTargetMs(
+            enabled = skipIntroEnabled,
+            skipSeconds = skipIntroSeconds,
+            durationMs = player.duration,
+            startPositionMs = player.currentPosition
+        ) ?: return
+        player.seekTo(target)
+        lastKnownPositionMs = target
+        lastReportedPositionMs = target
+        reportProgress("Seek", false)
+        syncUiState()
     }
 
     /** Single source of truth for Compose-rendered player controls. */
@@ -1384,8 +1404,6 @@ class PlayerActivity : Activity(), Player.Listener {
             isLocked = isLocked,
             isPortrait = portrait,
             subtitleEnabled = subtitleEnabled,
-            showSkipIntro = SkipIntroRules.shouldShow(skipIntroEnabled, duration, position),
-            skipIntroLabel = "Skip Intro · ${SkipIntroRules.formatDuration(skipIntroSeconds)}",
             smartChapters = smartChapters,
             smartChaptersEnabled = smartChaptersEnabled,
             analysisStatus = analysisStatus,

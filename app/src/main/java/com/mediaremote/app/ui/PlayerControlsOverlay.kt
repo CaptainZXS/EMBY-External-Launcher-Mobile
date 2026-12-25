@@ -102,8 +102,6 @@ data class GeneralPlayerUiState(
     val isLocked: Boolean = false,
     val isPortrait: Boolean = true,
     val subtitleEnabled: Boolean = false,
-    val showSkipIntro: Boolean = false,
-    val skipIntroLabel: String = "Skip Intro",
     val smartChapters: List<SmartChapter> = emptyList(),
     val smartChaptersEnabled: Boolean = true,
     val analysisStatus: String = "",
@@ -134,7 +132,6 @@ data class GeneralPlayerCallbacks(
     val onSubtitles: () -> Unit = {},
     val onChapterPicker: () -> Unit = {},
     val onFullscreen: () -> Unit = {},
-    val onSkipIntro: () -> Unit = {},
     val onLock: () -> Unit = {},
     val onToggleControls: () -> Unit = {}
 )
@@ -560,47 +557,6 @@ fun GeneralPlayerControls(
                 if (state.hasNavigationActions) {
                     Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
                     GeneralPlayerNavigationRow(state = state, callbacks = callbacks)
-                }
-            }
-        }
-
-        // Persistent Skip Intro button while playback is active, visible even after
-        // the main controls auto-hide.
-        AnimatedVisibility(
-            visible = state.showSkipIntro && !state.isLocked && !state.isBuffering,
-            enter = fadeIn(tween(EmbyDesign.motion.fastMs)),
-            exit = fadeOut(tween(EmbyDesign.motion.fastMs)),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(
-                    end = if (compact) 16.dp else 20.dp,
-                    bottom = (if (separateDock) dockHeight else 164.dp) + 12.dp
-                )
-        ) {
-            GlassSurface(
-                level = GlassLevel.FAB,
-                shape = RoundedCornerShape(EmbyDesign.radius.pill),
-                onClick = callbacks.onSkipIntro,
-                onClickLabel = state.skipIntroLabel
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = state.skipIntroLabel,
-                        color = white,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                    Image(
-                        painter = painterResource(R.drawable.ic_forward),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        colorFilter = ColorFilter.tint(white)
-                    )
                 }
             }
         }
@@ -1162,28 +1118,6 @@ private fun GeneralPlayerGestureFeedbackPreview() {
                         volumePercent = 78,
                         seek = SeekGestureFeedback(targetMs = 2_100_000L, deltaMs = 30_000L, durationMs = 7_200_000L)
                     )
-                )
-            }
-        }
-    }
-}
-
-@Preview(name = "General player - skip intro", widthDp = 360, heightDp = 740, showBackground = true, backgroundColor = 0xFF090C0F)
-@Composable
-private fun GeneralPlayerSkipIntroPreview() {
-    EmbyLauncherTheme {
-        Box(
-            modifier = Modifier.fillMaxSize().background(EmbyDesign.colors.background),
-            contentAlignment = Alignment.Center
-        ) {
-            GeneralPlayerPreviewContainer {
-                GeneralPlayerControls(
-                    state = pausedState.copy(
-                        isPlaying = true,
-                        showSkipIntro = true,
-                        skipIntroLabel = "Skip Intro · 30s"
-                    ),
-                    callbacks = GeneralPlayerCallbacks()
                 )
             }
         }

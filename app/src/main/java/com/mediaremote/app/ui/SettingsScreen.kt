@@ -135,7 +135,7 @@ fun SettingsScreen(
         try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
         } catch (_: Exception) {
-            "2.0.4"
+            "2.0.4.1"
         }
     }
 
@@ -517,7 +517,7 @@ fun SettingsScreen(
         SettingsCard {
             ToggleRow(
                 title = "Skip Intro",
-                subtitle = "Show a Skip Intro button in movies, episodes, vertical Shorts and horizontal Shorts. Tapping it jumps forward by the configured duration, never past the end.",
+                subtitle = "Automatically jumps forward by the configured duration when playback starts from the beginning. Never skips past the end or a resumed position.",
                 checked = state.skipIntro.enabled,
                 onCheckedChange = { viewModel.setSkipIntroEnabled(it) }
             )
@@ -1150,7 +1150,7 @@ private fun SmartChaptersSettingsSection(
         if (settings.enabled) {
             ToggleRow(
                 title = "Automatic analysis",
-                subtitle = "Analyze a video's audio in the background when it is played and not yet cached.",
+                subtitle = "Off by default to protect library playback. Background audio decoding never runs during normal playback; re-enable only for Shorts or explicit regeneration.",
                 checked = settings.autoAnalyze,
                 onCheckedChange = { onSettingsChange(settings.copy(autoAnalyze = it)) }
             )
