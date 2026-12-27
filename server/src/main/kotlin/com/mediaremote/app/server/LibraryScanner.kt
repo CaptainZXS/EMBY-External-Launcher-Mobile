@@ -17,6 +17,8 @@ class LibraryScanner(
     fun startScan(libraryId: String): ScanProgressDto {
         val library = db.getLibrary(libraryId)
             ?: throw ServerException(404, "NOT_FOUND", "Library not found.")
+        if (!library.scanEnabled)
+            throw ServerException(400, "SCAN_DISABLED", "Media scanning is disabled for this library.")
         if (!active.compareAndSet(false, true))
             throw ServerException(409, "SCAN_IN_PROGRESS", "A scan is already running.")
         val progress = ScanProgressDto(
@@ -81,8 +83,8 @@ class LibraryScanner(
                 val id = stableId(library.id, folder.id, doc.relativePath)
                 val existing = db.getMediaItem(id)
                 if (existing == null || existing.scanSignature != signature) {
+                    if (existing == null) progress.newItems++
                     val ext = doc.displayName.substringAfterLast('.', "")
-                    val probe = MediaProbe.probe(context, doc.uri)
                     val item = MediaItemDto(
                         id = id,
                         libraryId = library.id,
@@ -97,13 +99,21 @@ class LibraryScanner(
                         dateModified = ServerTime.isoFromEpochMs(doc.lastModified),
                         scanSignature = signature
                     )
-                    probe.applyTo(item)
-                    val tagTitle = probe.title?.takeIf { it.isNotBlank() }
-                    if (tagTitle != null && library.type == "music") item.title = tagTitle
-                    MediaNames.applyHierarchy(item, doc.relativePath, library.type, tagTitle, probe.artist, probe.album)
-                    if (!probe.success && !probe.warning.isNullOrBlank()) {
-                        progress.errorDetails.add("Metadata unavailable for '${doc.displayName}': ${probe.warning}")
-                        progress.errors++
+                    if (library.metadataEnabled) {
+                        progress.metadataTotal++
+                        val probe = MediaProbe.probe(context, doc.uri)
+                        probe.applyTo(item)
+                        val tagTitle = probe.title?.takeIf { it.isNotBlank() }
+                        if (tagTitle != null && library.type == "music") item.title = tagTitle
+                        MediaNames.applyHierarchy(item, doc.relativePath, library.type, tagTitle, probe.artist, probe.album)
+                        progress.metadataProcessed++
+                        if (!probe.success && !probe.warning.isNullOrBlank()) {
+                            progress.errorDetails.add("Metadata unavailable for '${doc.displayName}': ${probe.warning}")
+                            progress.errors++
+                        }
+                    } else {
+                        item.metadataProvider = "none"
+                        MediaNames.applyHierarchy(item, doc.relativePath, library.type, null, null, null)
                     }
                     db.upsertMediaItem(item)
                 }

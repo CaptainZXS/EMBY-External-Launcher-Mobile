@@ -77,14 +77,26 @@ data class LibraryDto(
     val name: String = "",
     val type: String = "movies",
     val folderIds: List<String> = emptyList(),
-    val createdAt: String = ""
+    val createdAt: String = "",
+    val metadataEnabled: Boolean = true,
+    val scanEnabled: Boolean = true,
+    val artworkEnabled: Boolean = true,
+    val artworkStorage: String = "server"
 )
 
 data class LibraryRequest(
     val name: String = "",
     val type: String = "movies",
-    val folderIds: List<String> = emptyList()
+    val folderIds: List<String> = emptyList(),
+    val metadataEnabled: Boolean = true,
+    val scanEnabled: Boolean = true,
+    val artworkEnabled: Boolean = true,
+    val artworkStorage: String = "server"
 )
+
+data class ScanIdsDto(val scanIds: List<String> = emptyList())
+data class ArtworkJobListDto(val jobs: List<ArtworkJobDto> = emptyList())
+data class ArtworkSummaryDto(val total: Int = 0, val landscape: Int = 0, val portrait: Int = 0)
 
 data class TrackDto(
     val codec: String? = null,
@@ -155,6 +167,9 @@ data class ScanProgressDto(
     var filesDiscovered: Int = 0,
     var filesProcessed: Int = 0,
     var filesRemaining: Int = 0,
+    var newItems: Int = 0,
+    var metadataTotal: Int = 0,
+    var metadataProcessed: Int = 0,
     var errors: Int = 0,
     val errorDetails: MutableList<String> = mutableListOf(),
     var completed: Boolean = false,

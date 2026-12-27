@@ -21,13 +21,22 @@ class ArtworkGenerator(
 
     fun startItemJob(itemId: String, variant: String?): ArtworkJobDto {
         val item = db.getMediaItem(itemId) ?: throw ServerException(404, "NOT_FOUND", "Media item not found.")
+        db.getLibrary(item.libraryId)?.let { ensureAllowed(it) }
         return startJob("item", itemId, listOf(item), variant)
     }
 
     fun startLibraryJob(libraryId: String, variant: String?): ArtworkJobDto {
-        if (db.getLibrary(libraryId) == null) throw ServerException(404, "NOT_FOUND", "Library not found.")
+        val library = db.getLibrary(libraryId) ?: throw ServerException(404, "NOT_FOUND", "Library not found.")
+        ensureAllowed(library)
         val items = db.getMediaItems(libraryId = libraryId, limit = 5000)
         return startJob("library", libraryId, items, variant)
+    }
+
+    private fun ensureAllowed(library: LibraryDto) {
+        if (!library.artworkEnabled || !library.artworkStorage.equals("server", ignoreCase = true)) {
+            throw ServerException(400, "ARTWORK_DISABLED",
+                "Artwork generation or server artwork storage is disabled for this library.")
+        }
     }
 
     private fun startJob(scope: String, targetId: String, items: List<MediaItemDto>, variant: String?): ArtworkJobDto {

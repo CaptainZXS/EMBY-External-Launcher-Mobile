@@ -90,9 +90,56 @@ class ServerContractTest {
         }
         assertTrue(sql.contains("scan_signature TEXT NOT NULL"))
         assertTrue(sql.contains("password_hash TEXT NOT NULL"))
-        assertEquals(2, ServerDatabase.SCHEMA_VERSION)
+        assertEquals(3, ServerDatabase.SCHEMA_VERSION)
         assertTrue(ServerDatabase.MIGRATION_V2.contains("CREATE TABLE IF NOT EXISTS user_item_data"))
         assertTrue(ServerDatabase.MIGRATION_V2.contains("position_seconds REAL NOT NULL DEFAULT 0"))
+        assertTrue(ServerDatabase.MIGRATION_V3.contains("metadata_enabled"))
+        assertTrue(ServerDatabase.MIGRATION_V3.contains("artwork_storage"))
+        assertTrue(ServerDatabase.MIGRATION_V3.contains("new_items"))
+        assertTrue(ServerDatabase.REQUIRED_TABLES.contains("users"))
+        assertTrue(ServerDatabase.REQUIRED_TABLES.contains("user_item_data"))
+    }
+
+    @Test
+    fun migrationsAreExecutedOneStatementAtATime() {
+        // Android SQLiteDatabase.execSQL() only runs the first statement of a
+        // multi-statement string. Each migration entry must be a single statement
+        // and the users table must have its own standalone statement.
+        val all = ServerDatabase.MIGRATION_V1_STATEMENTS + ServerDatabase.MIGRATION_V2_STATEMENTS
+        for (statement in all) {
+            assertFalse("Multi-statement migration entry: $statement", statement.contains(";"))
+        }
+        val usersStatement = ServerDatabase.MIGRATION_V1_STATEMENTS
+            .firstOrNull { it.contains("CREATE TABLE IF NOT EXISTS users") }
+        assertTrue("users table statement missing", usersStatement != null)
+        assertTrue(usersStatement!!.contains("password_hash TEXT NOT NULL"))
+        assertEquals(
+            ServerDatabase.REQUIRED_TABLES.size,
+            (ServerDatabase.MIGRATION_V1_STATEMENTS + ServerDatabase.MIGRATION_V2_STATEMENTS)
+                .count { it.contains("CREATE TABLE IF NOT EXISTS") }
+        )
+        for ((table, column, _) in ServerDatabase.MIGRATION_V3_COLUMNS) {
+            assertTrue(
+                "Missing v3 column $table.$column",
+                ServerDatabase.MIGRATION_V3_STATEMENTS.any { it.contains("$table") && it.contains(column) }
+            )
+        }
+    }
+
+    @Test
+    fun librarySettingsRoundTripInJsonAndModel() {
+        val lib = LibraryDto(
+            id = "lib1", name = "Shows", type = "tvshows", folderIds = listOf("f1", "f2"),
+            metadataEnabled = false, scanEnabled = true, artworkEnabled = false, artworkStorage = "none"
+        )
+        val restored = ServerJson.fromJson(ServerJson.toJson(lib), LibraryDto::class.java)
+        assertEquals(lib, restored)
+        val legacy = ServerJson.fromJson(
+            """{"id":"old","name":"Old","type":"movies","folderIds":[]}""",
+            LibraryDto::class.java
+        )
+        assertTrue(legacy!!.metadataEnabled && legacy.scanEnabled && legacy.artworkEnabled)
+        assertEquals("server", legacy.artworkStorage)
     }
 
     @Test

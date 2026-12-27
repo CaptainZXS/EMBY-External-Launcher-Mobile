@@ -26,13 +26,22 @@ class ServerForegroundService : Service() {
         fun start(context: Context) {
             if (!isInitialized(context)) return
             val intent = Intent(context, ServerForegroundService::class.java).setAction(ACTION_START)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
-            else context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+                else context.startService(intent)
+            } catch (_: Exception) {
+                // Android 12+ background-start restrictions can reject a
+                // foreground-service start when the app is not visible. The
+                // engine still runs in-process; the service is retried from the
+                // dashboard/activity when the user next opens the app.
+            }
         }
 
         fun stop(context: Context) {
             val intent = Intent(context, ServerForegroundService::class.java).setAction(ACTION_STOP)
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (_: Exception) { /* app not allowed to start service from background */ }
         }
     }
 
@@ -49,7 +58,8 @@ class ServerForegroundService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 ServerManager.get(this).stop()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
+                else @Suppress("DEPRECATION") stopForeground(true)
                 stopSelf()
                 return START_NOT_STICKY
             }

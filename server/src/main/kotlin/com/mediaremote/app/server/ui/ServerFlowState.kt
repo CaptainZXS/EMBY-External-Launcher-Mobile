@@ -6,7 +6,10 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.mediaremote.app.server.ArtworkJobDto
 import com.mediaremote.app.server.ArtworkJobIdDto
+import com.mediaremote.app.server.ArtworkJobListDto
+import com.mediaremote.app.server.ArtworkSummaryDto
 import com.mediaremote.app.server.AuthResponseDto
 import com.mediaremote.app.server.FolderRequest
 import com.mediaremote.app.server.FoldersResponseDto
@@ -17,97 +20,201 @@ import com.mediaremote.app.server.LibraryListDto
 import com.mediaremote.app.server.LibraryRequest
 import com.mediaremote.app.server.RegisteredFolderDto
 import com.mediaremote.app.server.ScanIdDto
-import com.mediaremote.app.server.ScanProgressDto
+import com.mediaremote.app.server.ScanIdsDto
 import com.mediaremote.app.server.ScanListDto
+import com.mediaremote.app.server.ScanProgressDto
 import com.mediaremote.app.server.ServerForegroundService
 import com.mediaremote.app.server.ServerManager
+import com.mediaremote.app.server.UserDto
 import com.mediaremote.app.server.getTyped
 import com.mediaremote.app.server.postTyped
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-/** UI state for the integrated Android server creation & management flow. */
+enum class SetupStepState { PENDING, ACTIVE, DONE, FAILED }
+
+data class SetupProgressStep(
+    val title: String,
+    val state: SetupStepState = SetupStepState.PENDING,
+    val detail: String = ""
+)
+
+/**
+ * UI state for the two-stage Android standalone server workflow:
+ *   Stage One  — create/initialize the server (credentials, port, network,
+ *                data directory, database, admin account, engine startup).
+ *   Stage Two  — integrated server dashboard (folders, libraries, settings,
+ *                scanning, artwork).
+ *
+ * The server engine itself lives in [ServerManager] and runs in
+ * [ServerForegroundService], completely independent of these composables.
+ */
 class ServerFlowState(val manager: ServerManager) {
+    // ------------------------------------------------------------ Stage One
     var serverName by mutableStateOf(if (manager.config.initialized) manager.config.serverName else "My Media Server")
     var username by mutableStateOf("")
     var password by mutableStateOf("")
     var confirmPassword by mutableStateOf("")
     var portText by mutableStateOf(manager.config.port.toString())
     var localNetworkOnly by mutableStateOf(manager.config.localNetworkOnly)
-    var createInitialLibrary by mutableStateOf(true)
-    var initialLibraryName by mutableStateOf("Movies")
-    var initialLibraryType by mutableStateOf("movies")
 
     var busy by mutableStateOf(false)
     var error by mutableStateOf("")
     var status by mutableStateOf("")
-    var token by mutableStateOf("")
-    var folderIds by mutableStateOf<List<String>>(emptyList())
+    var progressSteps by mutableStateOf(emptyList<SetupProgressStep>())
+    var initialized by mutableStateOf(manager.config.initialized)
+    var isRunning by mutableStateOf(manager.isRunning)
 
+    // ------------------------------------------------------------ Stage Two
+    var token by mutableStateOf("")
     var folders by mutableStateOf<List<RegisteredFolderDto>>(emptyList())
     var libraries by mutableStateOf<List<LibraryDto>>(emptyList())
     var scans by mutableStateOf<List<ScanProgressDto>>(emptyList())
     var itemCounts by mutableStateOf<Map<String, Int>>(emptyMap())
-    var isRunning by mutableStateOf(manager.isRunning)
-    var initialized by mutableStateOf(manager.config.initialized)
+    var artworkSummary by mutableStateOf(ArtworkSummaryDto())
+    var artworkJobs by mutableStateOf<List<ArtworkJobDto>>(emptyList())
+
+    // Library editor (create or edit)
+    var editingLibraryId by mutableStateOf<String?>(null)
+    var editorName by mutableStateOf("Movies")
+    var editorType by mutableStateOf("movies")
+    var editorFolderIds by mutableStateOf<Set<String>>(emptySet())
+    var editorMetadataEnabled by mutableStateOf(true)
+    var editorScanEnabled by mutableStateOf(true)
+    var editorArtworkEnabled by mutableStateOf(true)
+    var editorArtworkStorage by mutableStateOf("server")
+
+    val isEditingLibrary: Boolean get() = editingLibraryId != null
+    val editorFolderCount: Int get() = editorFolderIds.size
+    val canSaveLibrary: Boolean
+        get() = !busy && editorName.trim().isNotEmpty() && editorFolderIds.isNotEmpty()
 
     val localAddress: String get() = manager.baseUrl
     val lanAddresses: String get() = manager.info.lanAddresses.joinToString(" · ")
     val dataDirectory: String get() = manager.serverDir.absolutePath
+    val hasActiveWork: Boolean
+        get() = scans.any { !it.completed } || artworkJobs.any { !it.completed }
 
-    suspend fun registerFolder(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
-        error = ""
-        try {
-            // Persist SAF read permission so the background server still sees
-            // this folder after app/device restarts.
-            context.contentResolver.takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-            val created = manager.postTyped<RegisteredFolderDto>(
-                "/api/v1/folders", FolderRequest("", uri.toString(), "saf"), token
-            )
-            folderIds = folderIds + created.id
-            refresh()
-        } catch (ex: Exception) {
-            error = ex.message ?: "Could not register that folder."
+    private fun resetSteps() {
+        progressSteps = listOf(
+            SetupProgressStep("Validate administrator credentials and port"),
+            SetupProgressStep("Prepare server data directory"),
+            SetupProgressStep("Initialize SQLite database and required tables"),
+            SetupProgressStep("Create administrator account and server configuration"),
+            SetupProgressStep("Start independent server engine"),
+            SetupProgressStep("Verify server startup")
+        )
+    }
+
+    private fun stepActive(index: Int, detail: String = "") =
+        updateStep(index, SetupStepState.ACTIVE, detail)
+
+    private fun stepDone(index: Int, detail: String = "") =
+        updateStep(index, SetupStepState.DONE, detail)
+
+    private fun stepFailed(index: Int, detail: String) =
+        updateStep(index, SetupStepState.FAILED, detail)
+
+    private fun updateStep(index: Int, state: SetupStepState, detail: String = "") {
+        progressSteps = progressSteps.mapIndexed { i, step ->
+            if (i == index) step.copy(state = state, detail = detail) else step
         }
     }
 
+    /** Stage One: create and initialize a brand-new standalone server. */
     suspend fun initialize(context: Context): Boolean = withContext(Dispatchers.IO) {
+        if (busy) return@withContext false
         error = ""
+        status = ""
         busy = true
+        resetSteps()
+        var step = 0
         try {
-            val port = portText.toIntOrNull() ?: throw IllegalArgumentException("Enter a valid port (1–65535).")
-            manager.config.port = port
+            // 1. Validate credentials & port before touching the server storage.
+            step = 0
+            stepActive(step, "Checking username, password and port…")
+            val name = serverName.trim().ifBlank { "My Media Server" }
+            if (name.length > 100) throw IllegalArgumentException("Server name must be at most 100 characters.")
+            val user = username.trim()
+            if (user.length !in 3..64 || !Regex("^[A-Za-z0-9._-]+$").matches(user))
+                throw IllegalArgumentException("Username must be 3–64 characters using letters, digits, '.', '_' or '-'.")
+            if (password.length !in 8..256) throw IllegalArgumentException("Password must be at least 8 characters.")
+            if (password != confirmPassword) throw IllegalArgumentException("Passwords do not match.")
+            val port = portText.toIntOrNull()?.takeIf { it in 1..65535 }
+                ?: throw IllegalArgumentException("Enter a valid port (1–65535).")
             manager.config.localNetworkOnly = localNetworkOnly
-            val auth = if (initialized) {
-                manager.start()
-                manager.post("/api/v1/auth/login",
-                    com.mediaremote.app.server.LoginRequest(username.trim(), password),
-                    AuthResponseDto::class.java)
-            } else {
-                manager.createServer(serverName.trim(), username.trim(), password)
-            }
+            stepDone(step, "Ready · port $port")
+
+            // 2. Create/verify the server data directory.
+            step = 1
+            stepActive(step, manager.serverDir.absolutePath)
+            val dataDir = manager.prepareStorage()
+            stepDone(step, dataDir)
+
+            // 3. Ensure database and all required tables exist before any query.
+            step = 2
+            stepActive(step, "Checking schema v${com.mediaremote.app.server.ServerDatabase.SCHEMA_VERSION}…")
+            manager.database.verifySchema()
+            stepDone(step, "Schema v${com.mediaremote.app.server.ServerDatabase.SCHEMA_VERSION} ready")
+
+            // 4. Create admin account + server config through the shared API.
+            step = 3
+            stepActive(step, "Hashing password and writing server configuration…")
+            val auth = manager.createServer(name, user, password, port)
             token = auth.token
-            if (initialLibraryName.isNotBlank() && folderIds.isNotEmpty() && createInitialLibrary) {
-                val lib = manager.postTyped<LibraryDto>("/api/v1/libraries",
-                    LibraryRequest(initialLibraryName.trim(), initialLibraryType, folderIds), token)
-                manager.postTyped<ScanIdDto>("/api/v1/libraries/${lib.id}/scan", null, token)
-            }
+            stepDone(step, "Administrator '${auth.user.username}' created")
+
+            // 5. Start the independent foreground server service.
+            step = 4
+            stepActive(step, "Starting background server engine…")
+            ServerForegroundService.start(context)
+            delay(250)
+            manager.start()
+            if (!manager.isRunning) throw IllegalStateException("Server engine did not start.")
+            stepDone(step, manager.baseUrl)
+
+            // 6. Verify over HTTP that the running server is initialized & authorized.
+            step = 5
+            stepActive(step, "Verifying API and administrator session…")
+            val me = manager.getTyped<UserDto>("/api/v1/auth/me", token)
+            if (me.username.isBlank()) throw IllegalStateException("Server did not return the administrator identity.")
+            refresh()
+            stepDone(step, "Verified as ${me.username}")
+
+            initialized = true
+            isRunning = manager.isRunning
             password = ""
             confirmPassword = ""
-            refresh()
-            // Start the independent foreground server service.
-            ServerForegroundService.start(context)
-            isRunning = manager.isRunning
-            initialized = true
             status = "Server '${auth.server.serverName}' is running at ${manager.baseUrl}"
             true
         } catch (ex: Exception) {
-            error = ex.message ?: "Server initialization failed."
+            val detail = ex.message ?: "Server initialization failed."
+            if (progressSteps.indices.contains(step)) stepFailed(step, detail)
+            error = detail
+            status = ""
+            initialized = manager.config.initialized && manager.database.countUsers() > 0
+            isRunning = manager.isRunning
             false
         } finally {
             busy = false
+        }
+    }
+
+    /** Reconnect to an existing server after an app restart. */
+    suspend fun ensureConnected(context: Context) = withContext(Dispatchers.IO) {
+        try {
+            if (manager.config.initialized) {
+                ServerForegroundService.start(context)
+                if (!manager.isRunning) manager.start()
+                if (manager.isRunning) {
+                    refresh()
+                }
+            }
+            initialized = manager.config.initialized
+            isRunning = manager.isRunning
+        } catch (ex: Exception) {
+            error = ex.message ?: "Could not reconnect to the existing server."
         }
     }
 
@@ -131,10 +238,157 @@ class ServerFlowState(val manager: ServerManager) {
             libraries = l.libraries
             scans = s.scans
             itemCounts = counts
-            folderIds = if (folderIds.isEmpty()) f.folders.map { it.id } else folderIds
-            error = ""
+            try {
+                artworkSummary = manager.getTyped<ArtworkSummaryDto>("/api/v1/artwork/summary", token)
+                artworkJobs = manager.getTyped<ArtworkJobListDto>("/api/v1/artwork/jobs", token).jobs
+            } catch (_: Exception) {
+                // Keep previous artwork status if the optional endpoint is unavailable.
+            }
+            // Drop stale editor selections if a folder no longer exists.
+            val validIds = f.folders.map { it.id }.toSet()
+            editorFolderIds = editorFolderIds.intersect(validIds)
+            isRunning = manager.isRunning
+            initialized = manager.config.initialized
         } catch (ex: Exception) {
             error = ex.message ?: "Could not refresh server status."
+        }
+    }
+
+    // --------------------------------------------------------- folder actions
+
+    suspend fun registerFolder(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
+        error = ""
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+            val created = manager.postTyped<RegisteredFolderDto>(
+                "/api/v1/folders", FolderRequest("", uri.toString(), "saf"), token
+            )
+            editorFolderIds = editorFolderIds + created.id
+            status = "Registered folder '${created.name}'."
+            refresh()
+        } catch (ex: Exception) {
+            error = ex.message ?: "Could not register that folder."
+        }
+    }
+
+    suspend fun removeFolder(id: String) = withContext(Dispatchers.IO) {
+        error = ""
+        try {
+            manager.request("DELETE", "/api/v1/folders/$id", null, token, Any::class.java)
+            editorFolderIds = editorFolderIds - id
+            status = "Folder removed."
+            refresh()
+        } catch (ex: Exception) {
+            error = ex.message ?: "Could not remove folder."
+        }
+    }
+
+    // -------------------------------------------------------- library actions
+
+    fun beginCreateLibrary() {
+        editingLibraryId = null
+        editorName = "Movies"
+        editorType = "movies"
+        editorFolderIds = emptySet()
+        editorMetadataEnabled = true
+        editorScanEnabled = true
+        editorArtworkEnabled = true
+        editorArtworkStorage = "server"
+        error = ""
+    }
+
+    fun beginEditLibrary(library: LibraryDto) {
+        editingLibraryId = library.id
+        editorName = library.name
+        editorType = library.type
+        editorFolderIds = library.folderIds.toSet()
+        editorMetadataEnabled = library.metadataEnabled
+        editorScanEnabled = library.scanEnabled
+        editorArtworkEnabled = library.artworkEnabled
+        editorArtworkStorage = library.artworkStorage
+        error = ""
+    }
+
+    fun toggleEditorFolder(id: String) {
+        editorFolderIds = if (id in editorFolderIds) editorFolderIds - id else editorFolderIds + id
+    }
+
+    suspend fun saveLibrary() = withContext(Dispatchers.IO) {
+        error = ""
+        val name = editorName.trim()
+        if (name.isEmpty()) { error = "Enter a library name."; return@withContext }
+        if (editorFolderIds.isEmpty()) { error = "Select at least one folder for this library."; return@withContext }
+        busy = true
+        try {
+            val request = LibraryRequest(
+                name = name, type = editorType, folderIds = editorFolderIds.toList(),
+                metadataEnabled = editorMetadataEnabled, scanEnabled = editorScanEnabled,
+                artworkEnabled = editorArtworkEnabled, artworkStorage = editorArtworkStorage
+            )
+            val editing = editingLibraryId
+            if (editing == null) {
+                manager.postTyped<LibraryDto>("/api/v1/libraries", request, token)
+                status = "Library '$name' created."
+            } else {
+                manager.request("PUT", "/api/v1/libraries/$editing", request, token, LibraryDto::class.java)
+                status = "Library '$name' updated."
+            }
+            beginCreateLibrary()
+            refresh()
+        } catch (ex: Exception) {
+            error = ex.message ?: "Could not save library."
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun deleteLibrary(id: String) = withContext(Dispatchers.IO) {
+        error = ""
+        try {
+            manager.request("DELETE", "/api/v1/libraries/$id", null, token, Any::class.java)
+            if (editingLibraryId == id) beginCreateLibrary()
+            status = "Library deleted."
+            refresh()
+        } catch (ex: Exception) {
+            error = ex.message ?: "Could not delete library."
+        }
+    }
+
+    // ---------------------------------------------------------- media actions
+
+    suspend fun scanLibrary(id: String) = withContext(Dispatchers.IO) {
+        error = ""
+        try {
+            manager.postTyped<ScanIdDto>("/api/v1/libraries/$id/scan", null, token)
+            status = "Media scan started."
+            refresh()
+        } catch (ex: Exception) {
+            error = ex.message ?: "Could not start scan."
+        }
+    }
+
+    suspend fun scanAll() = withContext(Dispatchers.IO) {
+        error = ""
+        try {
+            val result = manager.postTyped<ScanIdsDto>("/api/v1/libraries/scan-all", null, token)
+            status = if (result.scanIds.isEmpty()) "No libraries are eligible to scan."
+            else "Started ${result.scanIds.size} library scan(s)."
+            refresh()
+        } catch (ex: Exception) {
+            error = ex.message ?: "Could not start scanning all libraries."
+        }
+    }
+
+    suspend fun generateArtwork(id: String) = withContext(Dispatchers.IO) {
+        error = ""
+        try {
+            manager.postTyped<ArtworkJobIdDto>("/api/v1/libraries/$id/artwork", mapOf<String, String>(), token)
+            status = "Server-side artwork generation started."
+            refresh()
+        } catch (ex: Exception) {
+            error = ex.message ?: "Could not start artwork generation."
         }
     }
 
@@ -143,7 +397,7 @@ class ServerFlowState(val manager: ServerManager) {
         busy = true
         try {
             if (start) ServerForegroundService.start(context) else ServerForegroundService.stop(context)
-            kotlinx.coroutines.delay(400)
+            delay(400)
             isRunning = manager.isRunning
             if (isRunning) refresh()
         } catch (ex: Exception) {
@@ -158,9 +412,10 @@ class ServerFlowState(val manager: ServerManager) {
         busy = true
         try {
             ServerForegroundService.stop(context)
-            kotlinx.coroutines.delay(300)
+            delay(300)
             ServerForegroundService.start(context)
-            kotlinx.coroutines.delay(400)
+            delay(400)
+            manager.start()
             isRunning = manager.isRunning
             refresh()
         } catch (ex: Exception) {
@@ -168,42 +423,5 @@ class ServerFlowState(val manager: ServerManager) {
         } finally {
             busy = false
         }
-    }
-
-    suspend fun removeFolder(id: String) = withContext(Dispatchers.IO) {
-        try {
-            manager.request("DELETE", "/api/v1/folders/$id", null, token, Any::class.java)
-            folderIds = folderIds.filter { it != id }
-            refresh()
-        } catch (ex: Exception) { error = ex.message ?: "Could not remove folder." }
-    }
-
-    suspend fun createLibrary(name: String, type: String, ids: List<String>) = withContext(Dispatchers.IO) {
-        error = ""
-        try {
-            manager.postTyped<LibraryDto>("/api/v1/libraries", LibraryRequest(name.trim(), type, ids), token)
-            refresh()
-        } catch (ex: Exception) { error = ex.message ?: "Could not create library." }
-    }
-
-    suspend fun deleteLibrary(id: String) = withContext(Dispatchers.IO) {
-        try {
-            manager.request("DELETE", "/api/v1/libraries/$id", null, token, Any::class.java)
-            refresh()
-        } catch (ex: Exception) { error = ex.message ?: "Could not delete library." }
-    }
-
-    suspend fun scanLibrary(id: String) = withContext(Dispatchers.IO) {
-        try {
-            manager.postTyped<ScanIdDto>("/api/v1/libraries/$id/scan", null, token)
-            refresh()
-        } catch (ex: Exception) { error = ex.message ?: "Could not start scan." }
-    }
-
-    suspend fun generateArtwork(id: String) = withContext(Dispatchers.IO) {
-        try {
-            manager.postTyped<ArtworkJobIdDto>("/api/v1/libraries/$id/artwork", mapOf<String, String>(), token)
-            status = "Manual artwork generation started."
-        } catch (ex: Exception) { error = ex.message ?: "Could not start artwork generation." }
     }
 }

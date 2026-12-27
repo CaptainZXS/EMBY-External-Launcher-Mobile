@@ -28,6 +28,42 @@ class ServerManager private constructor(private val appContext: Context) {
     private val artwork = ArtworkGenerator(appContext, database, artworkDir)
     val host = StandaloneServerHost(appContext, config, database, scanner, artwork)
 
+    init {
+        // Recovery for installations created by older builds:
+        // 1) server.json may have been written one directory too deep
+        //    (<files>/server/server/server.json) by the old host path helper;
+        // 2) or an administrator exists in SQLite while server.json was never
+        //    persisted. In both cases reconnect to the existing server instead
+        //    of offering to create a duplicate one.
+        if (!config.initialized) {
+            val legacyConfigFile = File(serverDir, "server/server.json")
+            if (legacyConfigFile.exists()) {
+                val legacy = ServerConfigStore.load(legacyConfigFile)
+                if (legacy.initialized) {
+                    config.serverId = legacy.serverId
+                    config.serverName = legacy.serverName
+                    config.port = legacy.port
+                    config.localNetworkOnly = legacy.localNetworkOnly
+                    config.apiVersion = legacy.apiVersion
+                    config.version = legacy.version
+                    config.platform = legacy.platform
+                    config.initialized = true
+                    ServerConfigStore.save(configFile, config)
+                }
+            }
+        }
+        if (!config.initialized && database.countUsers() > 0) {
+            config.serverId = config.serverId.ifBlank {
+                database.getState("serverId")?.takeIf { it.isNotBlank() } ?: ServerCrypto.newId()
+            }
+            config.serverName = config.serverName.ifBlank {
+                database.getState("serverName")?.takeIf { it.isNotBlank() } ?: "My Media Server"
+            }
+            config.initialized = true
+            ServerConfigStore.save(configFile, config)
+        }
+    }
+
     val baseUrl: String get() = host.baseUrl
     val isRunning: Boolean get() = host.isRunning
     val info: ServerInfoDto get() = config.toDto().apply { lanAddresses = NetworkGuard.lanAddresses(host.port) }
@@ -35,12 +71,27 @@ class ServerManager private constructor(private val appContext: Context) {
     var localAdminToken: String = ""
         private set
 
-    fun start() {
+    /**
+     * Creates/verifies the server data directory and ensures the SQLite schema
+     * is complete before the administrator account is created.
+     */
+    fun prepareStorage(): String {
+        if (!serverDir.exists() && !serverDir.mkdirs())
+            throw IllegalStateException("Could not create server data directory: ${serverDir.absolutePath}")
+        if (!serverDir.canWrite())
+            throw IllegalStateException("Server data directory is not writable: ${serverDir.absolutePath}")
+        if (!artworkDir.exists() && !artworkDir.mkdirs())
+            throw IllegalStateException("Could not create artwork directory: ${artworkDir.absolutePath}")
+        database.verifySchema()
+        return serverDir.absolutePath
+    }
+
+    @Synchronized fun start() {
         if (!host.isRunning) host.start()
         if (config.initialized) ensureLocalAdminToken()
     }
 
-    fun ensureLocalAdminToken(): String {
+    @Synchronized fun ensureLocalAdminToken(): String {
         if (localAdminToken.isNotBlank() &&
             database.validateToken(ServerCrypto.sha256Base64Url(localAdminToken)) != null
         ) return localAdminToken
@@ -55,11 +106,33 @@ class ServerManager private constructor(private val appContext: Context) {
 
     fun stop() = host.stop()
 
-    fun createServer(serverName: String, username: String, password: String): AuthResponseDto {
+    @Synchronized fun createServer(
+        serverName: String,
+        username: String,
+        password: String,
+        port: Int = config.port
+    ): AuthResponseDto {
+        prepareStorage()
         if (database.countUsers() > 0 || config.initialized)
             throw ServerException(409, "SERVER_ALREADY_INITIALIZED", "A server already exists in this app storage.")
+        if (port !in 1..65535) throw IllegalArgumentException("Server port must be between 1 and 65535.")
+        config.port = port
         start()
-        return post("/api/v1/setup/initialize", InitializeRequest(serverName, username, password, password), AuthResponseDto::class.java)
+        val auth = post(
+            "/api/v1/setup/initialize",
+            InitializeRequest(serverName, username, password, password, port),
+            AuthResponseDto::class.java
+        )
+        if (!host.isRunning) throw IllegalStateException("Server initialization completed but the server is not running.")
+        val info = get("/api/v1/system/info/public", "", ServerInfoDto::class.java)
+        if (!info.initialized || info.serverId.isBlank())
+            throw IllegalStateException("Server initialization could not be verified.")
+        // Host writes server.json during /setup/initialize; save here as well so
+        // persistence is guaranteed before the foreground service starts.
+        ServerConfigStore.save(configFile, config)
+        if (!configFile.exists()) throw IllegalStateException("Server configuration was not persisted.")
+        localAdminToken = auth.token
+        return auth
     }
 
     fun <T : Any> request(method: String, path: String, body: Any? = null, token: String? = null, type: Class<T>): T {

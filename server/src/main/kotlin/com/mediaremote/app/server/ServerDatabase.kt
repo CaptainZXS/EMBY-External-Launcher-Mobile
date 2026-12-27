@@ -13,40 +13,38 @@ class ServerDatabase(context: Context, path: String) :
     SQLiteOpenHelper(context, path, null, SCHEMA_VERSION) {
 
     companion object {
-        const val SCHEMA_VERSION = 2
+        const val SCHEMA_VERSION = 3
 
-        const val MIGRATION_V2 = """
-CREATE TABLE IF NOT EXISTS user_item_data (
-    user_id TEXT NOT NULL,
-    item_id TEXT NOT NULL,
-    played INTEGER NOT NULL DEFAULT 0,
-    favorite INTEGER NOT NULL DEFAULT 0,
-    position_seconds REAL NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, item_id)
-);
-CREATE INDEX IF NOT EXISTS idx_user_item_data_item ON user_item_data(item_id);
-"""
+        private const val CREATE_SCHEMA_VERSION =
+            "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
 
-        const val MIGRATION_V1 = """
-CREATE TABLE IF NOT EXISTS server_state (
+        /**
+         * Every statement is kept as a separate list entry. Android's
+         * SQLiteDatabase.execSQL() compiles and runs only the first statement of
+         * a multi-statement string, which previously created only `server_state`
+         * (v1) and `user_item_data` (v2) and left `users` missing, causing
+         * "no such table: users". Never pass a semicolon-separated script to
+         * execSQL(); execute one statement at a time.
+         */
+        val MIGRATION_V1_STATEMENTS: List<String> = listOf(
+            """CREATE TABLE IF NOT EXISTS server_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS users (
+)""",
+            """CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS auth_tokens (
+)""",
+            """CREATE TABLE IF NOT EXISTS auth_tokens (
     token_hash TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS registered_folders (
+)""",
+            """CREATE TABLE IF NOT EXISTS registered_folders (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     reference TEXT NOT NULL,
@@ -55,19 +53,19 @@ CREATE TABLE IF NOT EXISTS registered_folders (
     available INTEGER NOT NULL DEFAULT 1,
     added_at TEXT NOT NULL,
     last_checked_at TEXT
-);
-CREATE TABLE IF NOT EXISTS libraries (
+)""",
+            """CREATE TABLE IF NOT EXISTS libraries (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     type TEXT NOT NULL,
     created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS library_folders (
+)""",
+            """CREATE TABLE IF NOT EXISTS library_folders (
     library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
     folder_id TEXT NOT NULL REFERENCES registered_folders(id) ON DELETE CASCADE,
     PRIMARY KEY (library_id, folder_id)
-);
-CREATE TABLE IF NOT EXISTS media_items (
+)""",
+            """CREATE TABLE IF NOT EXISTS media_items (
     id TEXT PRIMARY KEY,
     library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
     folder_id TEXT NOT NULL REFERENCES registered_folders(id) ON DELETE CASCADE,
@@ -99,10 +97,10 @@ CREATE TABLE IF NOT EXISTS media_items (
     scan_signature TEXT NOT NULL,
     unavailable INTEGER NOT NULL DEFAULT 0,
     indexed_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_media_library ON media_items(library_id);
-CREATE INDEX IF NOT EXISTS idx_media_signature ON media_items(scan_signature);
-CREATE TABLE IF NOT EXISTS artwork (
+)""",
+            "CREATE INDEX IF NOT EXISTS idx_media_library ON media_items(library_id)",
+            "CREATE INDEX IF NOT EXISTS idx_media_signature ON media_items(scan_signature)",
+            """CREATE TABLE IF NOT EXISTS artwork (
     id TEXT PRIMARY KEY,
     item_id TEXT NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
     variant TEXT NOT NULL,
@@ -113,8 +111,8 @@ CREATE TABLE IF NOT EXISTS artwork (
     source_position_seconds REAL,
     generated_at TEXT NOT NULL,
     UNIQUE (item_id, variant)
-);
-CREATE TABLE IF NOT EXISTS scans (
+)""",
+            """CREATE TABLE IF NOT EXISTS scans (
     id TEXT PRIMARY KEY,
     library_id TEXT NOT NULL,
     status TEXT NOT NULL,
@@ -126,8 +124,8 @@ CREATE TABLE IF NOT EXISTS scans (
     error_details_json TEXT NOT NULL DEFAULT '[]',
     started_at TEXT NOT NULL,
     finished_at TEXT
-);
-CREATE TABLE IF NOT EXISTS artwork_jobs (
+)""",
+            """CREATE TABLE IF NOT EXISTS artwork_jobs (
     id TEXT PRIMARY KEY,
     scope TEXT NOT NULL,
     target_id TEXT NOT NULL,
@@ -139,8 +137,46 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
     errors_json TEXT NOT NULL DEFAULT '[]',
     started_at TEXT NOT NULL,
     finished_at TEXT
-);
-"""
+)"""
+        )
+
+        val MIGRATION_V2_STATEMENTS: List<String> = listOf(
+            """CREATE TABLE IF NOT EXISTS user_item_data (
+    user_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    played INTEGER NOT NULL DEFAULT 0,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    position_seconds REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, item_id)
+)""",
+            "CREATE INDEX IF NOT EXISTS idx_user_item_data_item ON user_item_data(item_id)"
+        )
+
+        /** v3 columns; checked with PRAGMA table_info before ALTER so it is idempotent. */
+        val MIGRATION_V3_COLUMNS: List<Triple<String, String, String>> = listOf(
+            Triple("libraries", "metadata_enabled", "INTEGER NOT NULL DEFAULT 1"),
+            Triple("libraries", "scan_enabled", "INTEGER NOT NULL DEFAULT 1"),
+            Triple("libraries", "artwork_enabled", "INTEGER NOT NULL DEFAULT 1"),
+            Triple("libraries", "artwork_storage", "TEXT NOT NULL DEFAULT 'server'"),
+            Triple("scans", "new_items", "INTEGER NOT NULL DEFAULT 0"),
+            Triple("scans", "metadata_total", "INTEGER NOT NULL DEFAULT 0"),
+            Triple("scans", "metadata_processed", "INTEGER NOT NULL DEFAULT 0")
+        )
+
+        val MIGRATION_V3_STATEMENTS: List<String> = MIGRATION_V3_COLUMNS.map { (table, column, definition) ->
+            "ALTER TABLE $table ADD COLUMN $column $definition"
+        }
+
+        /** Legacy joined constants kept for documentation and contract tests. */
+        val MIGRATION_V1: String = MIGRATION_V1_STATEMENTS.joinToString("\n;\n")
+        val MIGRATION_V2: String = MIGRATION_V2_STATEMENTS.joinToString("\n;\n")
+        val MIGRATION_V3: String = MIGRATION_V3_STATEMENTS.joinToString("\n;\n")
+
+        val REQUIRED_TABLES: List<String> = listOf(
+            "server_state", "users", "auth_tokens", "registered_folders", "libraries",
+            "library_folders", "media_items", "artwork", "scans", "artwork_jobs", "user_item_data"
+        )
 
         fun utcNow(): String = ServerTime.utcNow()
     }
@@ -150,23 +186,95 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
     }
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
-        db.execSQL(MIGRATION_V1)
-        db.execSQL("INSERT INTO schema_version(version, applied_at) VALUES(1, ?)", arrayOf(utcNow()))
-        db.execSQL(MIGRATION_V2)
-        db.execSQL("INSERT INTO schema_version(version, applied_at) VALUES(2, ?)", arrayOf(utcNow()))
+        db.execSQL(CREATE_SCHEMA_VERSION)
+        applyStatements(db, MIGRATION_V1_STATEMENTS)
+        applyStatements(db, MIGRATION_V2_STATEMENTS)
+        ensureV3Columns(db)
+        recordAppliedVersions(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (newVersion > SCHEMA_VERSION) throw IllegalStateException("Unsupported schema v$newVersion")
-        for (v in (oldVersion + 1)..newVersion) {
-            when (v) {
-                1 -> db.execSQL(MIGRATION_V1)
-                2 -> db.execSQL(MIGRATION_V2)
-                else -> throw IllegalStateException("Unknown migration $v")
-            }
-            db.execSQL("INSERT INTO schema_version(version, applied_at) VALUES(?, ?)", arrayOf(v, utcNow()))
+        // Re-run the idempotent base migrations first so an upgrade from a
+        // partially created legacy database cannot fail on missing tables or
+        // columns, then ensure the v3 columns and version rows exist.
+        applyStatements(db, MIGRATION_V1_STATEMENTS)
+        applyStatements(db, MIGRATION_V2_STATEMENTS)
+        ensureV3Columns(db)
+        recordAppliedVersions(db)
+    }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        ensureSchemaIntegrity(db)
+    }
+
+    private fun applyStatements(db: SQLiteDatabase, statements: List<String>) {
+        for (statement in statements) db.execSQL(statement)
+    }
+
+    private fun ensureSchemaIntegrity(db: SQLiteDatabase) {
+        db.execSQL(CREATE_SCHEMA_VERSION)
+        if (!allRequiredTablesPresent(db)) {
+            applyStatements(db, MIGRATION_V1_STATEMENTS)
+            applyStatements(db, MIGRATION_V2_STATEMENTS)
         }
+        ensureV3Columns(db)
+        recordAppliedVersions(db)
+        if (db.version < SCHEMA_VERSION) db.version = SCHEMA_VERSION
+    }
+
+    private fun allRequiredTablesPresent(db: SQLiteDatabase): Boolean {
+        val present = HashSet<String>()
+        db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null).use { c ->
+            while (c.moveToNext()) present.add(c.getString(0))
+        }
+        return REQUIRED_TABLES.all { it in present }
+    }
+
+    private fun ensureV3Columns(db: SQLiteDatabase) {
+        for ((table, column, definition) in MIGRATION_V3_COLUMNS) {
+            if (!hasColumn(db, table, column)) {
+                db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
+            }
+        }
+    }
+
+    private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean {
+        db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+            val nameIndex = c.getColumnIndex("name")
+            while (c.moveToNext()) {
+                if (nameIndex >= 0 && c.getString(nameIndex).equals(column, ignoreCase = true)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun recordAppliedVersions(db: SQLiteDatabase) {
+        for (version in 1..SCHEMA_VERSION) {
+            db.execSQL(
+                "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES(?, ?)",
+                arrayOf(version, utcNow())
+            )
+        }
+    }
+
+    /** Fails with a clear message before any query if a required table is missing. */
+    fun verifySchema() {
+        val db = writableDatabase
+        val present = HashSet<String>()
+        db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null).use { c ->
+            while (c.moveToNext()) present.add(c.getString(0))
+        }
+        val missing = REQUIRED_TABLES.filter { it !in present }
+        if (missing.isNotEmpty()) {
+            throw IllegalStateException(
+                "Server database schema is incomplete; missing table(s): ${missing.joinToString(", ")}"
+            )
+        }
+        db.rawQuery("SELECT COUNT(*) FROM users", null).use { if (it.moveToFirst()) it.getInt(0) }
     }
 
     private fun str(c: Cursor, name: String): String = c.getString(c.getColumnIndexOrThrow(name))
@@ -306,14 +414,25 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
     fun getLibraries(): List<LibraryDto> {
         val map = LinkedHashMap<String, LibraryDto>()
         readableDatabase.rawQuery(
-            """SELECT l.id, l.name, l.type, l.created_at, lf.folder_id FROM libraries l
-               LEFT JOIN library_folders lf ON lf.library_id = l.id ORDER BY l.created_at""",
+            """SELECT l.id, l.name, l.type, l.created_at, l.metadata_enabled, l.scan_enabled,
+                      l.artwork_enabled, l.artwork_storage, lf.folder_id
+               FROM libraries l LEFT JOIN library_folders lf ON lf.library_id = l.id ORDER BY l.created_at""",
             null
         ).use { c ->
             while (c.moveToNext()) {
                 val id = str(c, "id")
                 val lib = map.getOrPut(id) {
-                    LibraryDto(id, str(c, "name"), str(c, "type"), emptyList(), str(c, "created_at"))
+                    LibraryDto(
+                        id = id,
+                        name = str(c, "name"),
+                        type = str(c, "type"),
+                        folderIds = emptyList(),
+                        createdAt = str(c, "created_at"),
+                        metadataEnabled = c.getInt(c.getColumnIndexOrThrow("metadata_enabled")) != 0,
+                        scanEnabled = c.getInt(c.getColumnIndexOrThrow("scan_enabled")) != 0,
+                        artworkEnabled = c.getInt(c.getColumnIndexOrThrow("artwork_enabled")) != 0,
+                        artworkStorage = str(c, "artwork_storage")
+                    )
                 }
                 nstr(c, "folder_id")?.let { fid ->
                     if (fid !in lib.folderIds) map[id] = lib.copy(folderIds = lib.folderIds + fid)
@@ -325,13 +444,31 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
 
     fun getLibrary(id: String): LibraryDto? = getLibraries().firstOrNull { it.id == id }
 
-    @Synchronized fun addLibrary(name: String, type: String, folderIds: List<String>): LibraryDto {
-        val lib = LibraryDto(ServerCrypto.newId(), name.trim(), type, folderIds.distinct(), utcNow())
+    @Synchronized fun addLibrary(
+        name: String,
+        type: String,
+        folderIds: List<String>,
+        metadataEnabled: Boolean = true,
+        scanEnabled: Boolean = true,
+        artworkEnabled: Boolean = true,
+        artworkStorage: String = "server"
+    ): LibraryDto {
+        val lib = LibraryDto(
+            id = ServerCrypto.newId(), name = name.trim(), type = type,
+            folderIds = folderIds.distinct(), createdAt = utcNow(),
+            metadataEnabled = metadataEnabled, scanEnabled = scanEnabled,
+            artworkEnabled = artworkEnabled, artworkStorage = artworkStorage
+        )
         writableDatabase.beginTransaction()
         try {
             writableDatabase.execSQL(
-                "INSERT INTO libraries(id, name, type, created_at) VALUES(?, ?, ?, ?)",
-                arrayOf(lib.id, lib.name, type, lib.createdAt)
+                """INSERT INTO libraries(id, name, type, created_at,
+                       metadata_enabled, scan_enabled, artwork_enabled, artwork_storage)
+                   VALUES(?, ?, ?, ?, ?, ?, ?, ?)""",
+                arrayOf(
+                    lib.id, lib.name, type, lib.createdAt, boolInt(metadataEnabled),
+                    boolInt(scanEnabled), boolInt(artworkEnabled), artworkStorage
+                )
             )
             folderIds.distinct().forEach { fid ->
                 writableDatabase.execSQL(
@@ -344,11 +481,27 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
         return lib
     }
 
-    @Synchronized fun updateLibrary(id: String, name: String, type: String, folderIds: List<String>): LibraryDto? {
+    @Synchronized fun updateLibrary(
+        id: String,
+        name: String,
+        type: String,
+        folderIds: List<String>,
+        metadataEnabled: Boolean = true,
+        scanEnabled: Boolean = true,
+        artworkEnabled: Boolean = true,
+        artworkStorage: String = "server"
+    ): LibraryDto? {
         if (getLibrary(id) == null) return null
         writableDatabase.beginTransaction()
         try {
-            writableDatabase.execSQL("UPDATE libraries SET name = ?, type = ? WHERE id = ?", arrayOf(name, type, id))
+            writableDatabase.execSQL(
+                """UPDATE libraries SET name = ?, type = ?, metadata_enabled = ?, scan_enabled = ?,
+                       artwork_enabled = ?, artwork_storage = ? WHERE id = ?""",
+                arrayOf(
+                    name, type, boolInt(metadataEnabled), boolInt(scanEnabled),
+                    boolInt(artworkEnabled), artworkStorage, id
+                )
+            )
             writableDatabase.execSQL("DELETE FROM library_folders WHERE library_id = ?", arrayOf(id))
             folderIds.distinct().forEach { fid ->
                 writableDatabase.execSQL(
@@ -618,15 +771,19 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
     @Synchronized fun upsertScan(scan: ScanProgressDto) {
         writableDatabase.execSQL(
             """INSERT INTO scans(id, library_id, status, current_library, files_discovered, files_processed,
-                files_remaining, errors, error_details_json, started_at, finished_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                files_remaining, new_items, metadata_total, metadata_processed, errors,
+                error_details_json, started_at, finished_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(id) DO UPDATE SET status=excluded.status, current_library=excluded.current_library,
                 files_discovered=excluded.files_discovered, files_processed=excluded.files_processed,
-                files_remaining=excluded.files_remaining, errors=excluded.errors,
-                error_details_json=excluded.error_details_json, finished_at=excluded.finished_at""",
+                files_remaining=excluded.files_remaining, new_items=excluded.new_items,
+                metadata_total=excluded.metadata_total, metadata_processed=excluded.metadata_processed,
+                errors=excluded.errors, error_details_json=excluded.error_details_json,
+                finished_at=excluded.finished_at""",
             arrayOf(
                 scan.scanId, scan.libraryId, scan.status, scan.currentLibrary, scan.filesDiscovered,
-                scan.filesProcessed, scan.filesRemaining, scan.errors, ServerJson.toJson(scan.errorDetails),
+                scan.filesProcessed, scan.filesRemaining, scan.newItems, scan.metadataTotal,
+                scan.metadataProcessed, scan.errors, ServerJson.toJson(scan.errorDetails),
                 scan.startedAt, scan.finishedAt
             )
         )
@@ -653,6 +810,9 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
                     filesDiscovered = c.getInt(c.getColumnIndexOrThrow("files_discovered")),
                     filesProcessed = c.getInt(c.getColumnIndexOrThrow("files_processed")),
                     filesRemaining = c.getInt(c.getColumnIndexOrThrow("files_remaining")),
+                    newItems = c.getInt(c.getColumnIndexOrThrow("new_items")),
+                    metadataTotal = c.getInt(c.getColumnIndexOrThrow("metadata_total")),
+                    metadataProcessed = c.getInt(c.getColumnIndexOrThrow("metadata_processed")),
                     errors = c.getInt(c.getColumnIndexOrThrow("errors")),
                     errorDetails = errors,
                     completed = status in setOf("completed", "completed_with_errors", "failed"),
@@ -681,18 +841,39 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
     fun getArtworkJob(id: String): ArtworkJobDto? = readableDatabase.rawQuery(
         "SELECT * FROM artwork_jobs WHERE id = ?", arrayOf(id)
     ).use { c ->
-        if (!c.moveToFirst()) null else {
-            val status = str(c, "status")
-            ArtworkJobDto(
-                jobId = str(c, "id"), scope = str(c, "scope"), targetId = str(c, "target_id"),
-                status = status, total = c.getInt(c.getColumnIndexOrThrow("total")),
-                processed = c.getInt(c.getColumnIndexOrThrow("processed")),
-                succeeded = c.getInt(c.getColumnIndexOrThrow("succeeded")),
-                failed = c.getInt(c.getColumnIndexOrThrow("failed")),
-                errors = nstr(c, "errors_json")?.let { ServerJson.fromJson<List<String>>(it) }?.toMutableList()
-                    ?: mutableListOf(),
-                completed = status in setOf("completed", "completed_with_errors", "failed")
-            )
-        }
+        if (!c.moveToFirst()) null else readArtworkJob(c)
+    }
+
+    fun getArtworkJobs(): List<ArtworkJobDto> = readableDatabase.rawQuery(
+        "SELECT * FROM artwork_jobs ORDER BY started_at DESC LIMIT 50", null
+    ).use { c ->
+        val list = mutableListOf<ArtworkJobDto>()
+        while (c.moveToNext()) list.add(readArtworkJob(c))
+        list
+    }
+
+    private fun readArtworkJob(c: Cursor): ArtworkJobDto {
+        val status = str(c, "status")
+        return ArtworkJobDto(
+            jobId = str(c, "id"), scope = str(c, "scope"), targetId = str(c, "target_id"),
+            status = status, total = c.getInt(c.getColumnIndexOrThrow("total")),
+            processed = c.getInt(c.getColumnIndexOrThrow("processed")),
+            succeeded = c.getInt(c.getColumnIndexOrThrow("succeeded")),
+            failed = c.getInt(c.getColumnIndexOrThrow("failed")),
+            errors = nstr(c, "errors_json")?.let { ServerJson.fromJson<List<String>>(it) }?.toMutableList()
+                ?: mutableListOf(),
+            completed = status in setOf("completed", "completed_with_errors", "failed")
+        )
+    }
+
+    fun countArtwork(): ArtworkSummaryDto = readableDatabase.rawQuery(
+        """SELECT COUNT(*),
+                  COALESCE(SUM(CASE WHEN variant = 'landscape' THEN 1 ELSE 0 END), 0),
+                  COALESCE(SUM(CASE WHEN variant = 'portrait' THEN 1 ELSE 0 END), 0)
+           FROM artwork""", null
+    ).use { c ->
+        if (!c.moveToFirst()) ArtworkSummaryDto() else ArtworkSummaryDto(
+            total = c.getInt(0), landscape = c.getInt(1), portrait = c.getInt(2)
+        )
     }
 }

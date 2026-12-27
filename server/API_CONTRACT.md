@@ -228,10 +228,16 @@ Android SAF folder registration takes `kind: "saf"` and a tree URI; the host cal
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/v1/libraries` | – | `{libraries: [Library]}` |
-| POST | `/api/v1/libraries` | `{name, type, folderIds[]}` | `201 Library` |
-| GET | `/api/v1/libraries/{id}` | – | `Library` |
-| PUT | `/api/v1/libraries/{id}` | `{name, type, folderIds[]}` | `Library` |
-| DELETE | `/api/v1/libraries/{id}` | – | `204` |
+| POST | `/api/v1/libraries` | `{name, type, folderIds[], metadataEnabled?, scanEnabled?, artworkEnabled?, artworkStorage?}` | `201 Library` |
+| GET | `/api/v1/libraries/{id}` | - | `Library` |
+| PUT | `/api/v1/libraries/{id}` | `{name, type, folderIds[], metadataEnabled?, scanEnabled?, artworkEnabled?, artworkStorage?}` | `Library` |
+| DELETE | `/api/v1/libraries/{id}` | - | `204` |
+| POST | `/api/v1/libraries/scan-all` | - | `202 {scanIds: [...]}` (skips libraries with `scanEnabled=false`) |
+
+`Library` includes `metadataEnabled` (default true), `scanEnabled` (default true),
+`artworkEnabled` (default true) and `artworkStorage` (`"server"` stored persistently
+by the host, or `"none"` to disable artwork generation/storage). Scans and artwork
+requests are rejected with `400` when disabled for that library.
 
 ### Scanning
 
@@ -239,7 +245,10 @@ Android SAF folder registration takes `kind: "saf"` and a tree URI; the host cal
 |---|---|---|---|
 | POST | `/api/v1/libraries/{id}/scan` | – | `202 {scanId}` (one active scan per library) |
 | GET | `/api/v1/scans/{id}` | – | `ScanProgress` |
-| GET | `/api/v1/scans` | – | `{scans: [ScanProgress]}` |
+| GET | `/api/v1/scans` | - | `{scans: [ScanProgress]}` |
+
+`ScanProgress` also reports `newItems`, `metadataTotal` and `metadataProcessed` for
+newly discovered media and metadata extraction status.
 
 Scan steps: discover files in registered folders → skip unchanged via
 `scanSignature` (path + size + last-modified) → extract technical metadata →
@@ -262,7 +271,9 @@ continue → update progress after each file. Missing folders mark their items
 |---|---|---|---|
 | POST | `/api/v1/items/{id}/artwork` | `{variant?: "landscape" \| "portrait"}` (absent = both) | `202 ArtworkJob` |
 | POST | `/api/v1/libraries/{id}/artwork` | `{variant?: ...}` | `202 ArtworkJob` |
-| GET | `/api/v1/artwork/jobs/{jobId}` | – | `ArtworkJob` |
+| GET | `/api/v1/artwork/jobs/{jobId}` | - | `ArtworkJob` |
+| GET | `/api/v1/artwork/jobs` | - | `{jobs: [ArtworkJob]}` (most recent 50) |
+| GET | `/api/v1/artwork/summary` | - | `{total, landscape, portrait}` |
 | GET | `/api/v1/items/{id}/artwork` | `variant=landscape\|portrait`, `token?` | `image/jpeg` bytes (or `404 ARTWORK_NOT_FOUND`) |
 
 For video-derived artwork: read duration, select frame at **65% of timeline**

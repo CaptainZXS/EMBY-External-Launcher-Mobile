@@ -12,7 +12,7 @@ sync/import feature exchange data safely.
   config and `artwork/` in `<app.filesDir>/server/`).
 - Journal mode: WAL where supported; foreign keys ON where supported.
 - `schema_version`: `(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`.
-  Current version = **2**; migrations are additive and idempotent.
+  Current version = **3**; migrations are additive and idempotent.
 
 ```sql
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -56,7 +56,11 @@ CREATE TABLE IF NOT EXISTS libraries (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     type TEXT NOT NULL,               -- 'movies' | 'tvshows' | 'music' | 'othervideos'
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    metadata_enabled INTEGER NOT NULL DEFAULT 1,
+    scan_enabled INTEGER NOT NULL DEFAULT 1,
+    artwork_enabled INTEGER NOT NULL DEFAULT 1,
+    artwork_storage TEXT NOT NULL DEFAULT 'server'   -- 'server' | 'none'
 );
 
 CREATE TABLE IF NOT EXISTS library_folders (
@@ -122,6 +126,9 @@ CREATE TABLE IF NOT EXISTS scans (
     files_discovered INTEGER NOT NULL DEFAULT 0,
     files_processed INTEGER NOT NULL DEFAULT 0,
     files_remaining INTEGER NOT NULL DEFAULT 0,
+    new_items INTEGER NOT NULL DEFAULT 0,
+    metadata_total INTEGER NOT NULL DEFAULT 0,
+    metadata_processed INTEGER NOT NULL DEFAULT 0,
     errors INTEGER NOT NULL DEFAULT 0,
     error_details_json TEXT NOT NULL DEFAULT '[]',
     started_at TEXT NOT NULL,
@@ -178,3 +185,24 @@ CREATE INDEX IF NOT EXISTS idx_user_item_data_item ON user_item_data(item_id);
 Stores per-user playback position, played and favorite state. It feeds Emby-compatible
 UserData, Continue Watching (/Users/{id}/Items/Resume) and favorites filtering, and is
 updated by POST /Sessions/Playing*, FavoriteItems and PlayedItems.
+
+## Migration v3 (library configuration & scan detail)
+
+Additive columns (each applied individually and checked via PRAGMA/table_info so the
+migration is idempotent on both SQLite implementations):
+
+```sql
+ALTER TABLE libraries ADD COLUMN metadata_enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE libraries ADD COLUMN scan_enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE libraries ADD COLUMN artwork_enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE libraries ADD COLUMN artwork_storage TEXT NOT NULL DEFAULT 'server';
+ALTER TABLE scans ADD COLUMN new_items INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scans ADD COLUMN metadata_total INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scans ADD COLUMN metadata_processed INTEGER NOT NULL DEFAULT 0;
+```
+
+**Android initialization note:** `SQLiteDatabase.execSQL()` executes only the first
+statement of a semicolon-separated script. The Kotlin `ServerDatabase` therefore keeps
+every migration as a list of individual statements and repairs any pre-existing partial
+schema on open (`onUpgrade` / `onOpen`), including databases created by older builds
+where only `server_state` and `user_item_data` existed and `users` was missing.

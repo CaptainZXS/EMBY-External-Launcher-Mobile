@@ -71,7 +71,7 @@ class StandaloneServerHost(
         fun token(): String = StandaloneServerHost.extractToken(this)
     }
 
-    fun start() {
+    @Synchronized fun start() {
         if (running.get()) return
         val socket = ServerSocket()
         socket.reuseAddress = true
@@ -126,7 +126,7 @@ class StandaloneServerHost(
         }
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         running.set(false)
         try { serverSocket?.close() } catch (_: Exception) { }
         try { discoverySocket?.close() } catch (_: Exception) { }
@@ -347,6 +347,7 @@ class StandaloneServerHost(
             return "Username must be 3–64 characters using letters, digits, '.', '_' or '-'."
         if (body.password.length !in 8..256) return "Password must be at least 8 characters."
         if (body.password != body.confirmPassword) return "Passwords do not match."
+        if (body.port != null && body.port !in 1..65535) return "Server port must be between 1 and 65535."
         return null
     }
 
@@ -391,6 +392,10 @@ class StandaloneServerHost(
                 writeJson(output, method, 200, scan)
             }
             s[0] == "items" -> handleItems(output, request, s)
+            s[0] == "artwork" && s.size == 2 && s[1] == "jobs" && method == "GET" ->
+                writeJson(output, method, 200, ArtworkJobListDto(db.getArtworkJobs()))
+            s[0] == "artwork" && s.size == 2 && s[1] == "summary" && method == "GET" ->
+                writeJson(output, method, 200, db.countArtwork())
             s[0] == "artwork" && s.size == 3 && s[1] == "jobs" && method == "GET" -> {
                 val job = db.getArtworkJob(s[2]) ?: throw ServerException(404, "NOT_FOUND", "Artwork job not found.")
                 writeJson(output, method, 200, job)
@@ -434,11 +439,24 @@ class StandaloneServerHost(
     private fun handleLibraries(output: OutputStream, request: HttpRequest, s: List<String>) {
         val method = request.method
         when {
+            s.size == 2 && s[1] == "scan-all" && method == "POST" -> {
+                val scanIds = mutableListOf<String>()
+                for (library in db.getLibraries()) {
+                    if (!library.scanEnabled) continue
+                    try {
+                        scanIds.add(scanner.startScan(library.id).scanId)
+                    } catch (_: Exception) { /* skip libraries that cannot be scanned now */ }
+                }
+                writeJson(output, method, 202, ScanIdsDto(scanIds))
+            }
             s.size == 1 && method == "GET" -> writeJson(output, method, 200, LibrariesResponseDto(db.getLibraries()))
             s.size == 1 && method == "POST" -> {
                 val body = readBody(request, LibraryRequest(), LibraryRequest::class.java)
                 validateLibrary(body)
-                writeJson(output, method, 201, db.addLibrary(body.name, body.type, body.folderIds))
+                writeJson(output, method, 201, db.addLibrary(
+                    body.name, body.type, body.folderIds, body.metadataEnabled,
+                    body.scanEnabled, body.artworkEnabled, body.artworkStorage
+                ))
             }
             s.size == 2 && method == "GET" -> {
                 val lib = db.getLibrary(s[1]) ?: throw ServerException(404, "NOT_FOUND", "Library not found.")
@@ -447,8 +465,10 @@ class StandaloneServerHost(
             s.size == 2 && method == "PUT" -> {
                 val body = readBody(request, LibraryRequest(), LibraryRequest::class.java)
                 validateLibrary(body)
-                val updated = db.updateLibrary(s[1], body.name, body.type, body.folderIds)
-                    ?: throw ServerException(404, "NOT_FOUND", "Library not found.")
+                val updated = db.updateLibrary(
+                    s[1], body.name, body.type, body.folderIds, body.metadataEnabled,
+                    body.scanEnabled, body.artworkEnabled, body.artworkStorage
+                ) ?: throw ServerException(404, "NOT_FOUND", "Library not found.")
                 writeJson(output, method, 200, updated)
             }
             s.size == 2 && method == "DELETE" -> {
@@ -474,6 +494,8 @@ class StandaloneServerHost(
             throw ServerException(400, "BAD_REQUEST", "Library type must be movies, tvshows, music or othervideos.")
         if (body.folderIds.isEmpty())
             throw ServerException(400, "BAD_REQUEST", "At least one registered folder is required.")
+        if (body.artworkStorage !in setOf("server", "none"))
+            throw ServerException(400, "BAD_REQUEST", "Artwork storage must be 'server' or 'none'.")
     }
 
     private fun queryItems(request: HttpRequest, libraryId: String? = null): ItemsResponseDto {
@@ -828,8 +850,8 @@ class StandaloneServerHost(
     // ---------------------------------------------------------- HTTP primitives
 
     fun configFile(): java.io.File = java.io.File(serverDir(), "server.json")
-    fun serverDir(): java.io.File = java.io.File(artworkDir().parentFile, "server")
-    fun artworkDir(): java.io.File = java.io.File(context.filesDir, "server/artwork").apply { mkdirs() }
+    fun serverDir(): java.io.File = java.io.File(context.filesDir, "server").apply { mkdirs() }
+    fun artworkDir(): java.io.File = java.io.File(serverDir(), "artwork").apply { mkdirs() }
 
     private fun statusReason(status: Int): String = when (status) {
         200 -> "OK"; 201 -> "Created"; 202 -> "Accepted"; 204 -> "No Content"
