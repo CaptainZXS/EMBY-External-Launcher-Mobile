@@ -8,7 +8,7 @@ plugins {
 
 // Application display name stays "EMBY External Launcher"; the version is carried
 // in the signed Release APK filename label only.
-val applicationVersionName = "2.0.4.1"
+val applicationVersionName = "4.0.4"
 
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("keystore.properties")
@@ -41,7 +41,7 @@ android {
         applicationId = "com.mediaremote.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
+        versionCode = 8
         versionName = applicationVersionName
     }
 
@@ -95,6 +95,21 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+
+    // Standalone Media Server sources live entirely in the root "server" folder.
+    sourceSets {
+        getByName("main") {
+            java.srcDir("../server/src/main/kotlin")
+        }
+    }
+}
+
+kotlin {
+    sourceSets {
+        getByName("main") {
+            kotlin.srcDir("../server/src/main/kotlin")
+        }
     }
 }
 

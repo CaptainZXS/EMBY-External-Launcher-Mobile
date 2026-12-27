@@ -92,6 +92,18 @@ fun AuthScreen(
         else -> emptyList()
     }
     val expired = sessionState as? SessionState.Expired
+    var showServerSetup by remember { mutableStateOf(false) }
+
+    if (showServerSetup) {
+        com.mediaremote.app.server.ui.ServerSetupScreen(
+            onCreated = { url, user, pass ->
+                showServerSetup = false
+                viewModel.connectLocalStandaloneServer(url, user, pass)
+            },
+            onCancel = { showServerSetup = false }
+        )
+        return
+    }
 
     LaunchedEffect(Unit) { viewModel.startDiscovery() }
     LaunchedEffect(expired?.profile?.key) {
@@ -139,7 +151,8 @@ fun AuthScreen(
                     expiredProfile = expired?.profile,
                     onSelectServer = { viewModel.selectServer(it) },
                     onRetryDiscovery = { viewModel.startDiscovery(force = true) },
-                    onChooseProfile = { viewModel.chooseProfile(it) }
+                    onChooseProfile = { viewModel.chooseProfile(it) },
+                    onCreateServer = { showServerSetup = true }
                 )
             } else {
                 SignInContent(
@@ -239,7 +252,8 @@ private fun ServerSelectionContent(
     expiredProfile: EmbyProfile?,
     onSelectServer: (String) -> Unit,
     onRetryDiscovery: () -> Unit,
-    onChooseProfile: (EmbyProfile) -> Unit
+    onChooseProfile: (EmbyProfile) -> Unit,
+    onCreateServer: () -> Unit
 ) {
     var manualUrl by rememberSaveable { mutableStateOf("") }
     val focus = LocalFocusManager.current
@@ -331,6 +345,19 @@ private fun ServerSelectionContent(
         enabled = !auth.busy && manualUrl.isNotBlank(),
         loading = auth.busy,
         modifier = Modifier.fillMaxWidth()
+    )
+
+    Spacer(Modifier.height(16.dp))
+    EmbyPrimaryButton(
+        text = "Create New Server",
+        onClick = onCreateServer,
+        enabled = !auth.busy,
+        modifier = Modifier.fillMaxWidth()
+    )
+    Text(
+        text = "Host a standalone media server directly on this device.",
+        style = MaterialTheme.typography.bodySmall,
+        color = EmbyDesign.colors.textMuted
     )
 
     if (profiles.isNotEmpty()) {

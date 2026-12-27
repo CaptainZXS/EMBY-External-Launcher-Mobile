@@ -629,6 +629,185 @@ object ShortsFeedSorter {
     }
 }
 
+/**
+ * Randomizes a complete Shorts candidate collection for one feed session.
+ *
+ * The shuffle always operates on the full available collection (never on a
+ * single page), removes duplicate item ids first, and guarantees that a new
+ * order never exactly repeats the immediately previous order when at least
+ * two videos are available.
+ */
+object ShortsFeedShuffler {
+    private const val MAX_SHUFFLE_ATTEMPTS = 16
+
+    fun uniqueCandidates(entries: List<ShortsIndexEntry>): List<ShortsIndexEntry> =
+        entries
+            .filter { it.item.id.isNotBlank() }
+            .distinctBy { it.item.id }
+
+    /**
+     * Returns a fresh random order of [entries]. When [previousOrderIds]
+     * equals the generated order and there are at least two unique entries,
+     * another shuffle is attempted; a deterministic swap is used as a final
+     * guarantee so the previous session order is never repeated.
+     */
+    fun shuffle(
+        entries: List<ShortsIndexEntry>,
+        previousOrderIds: List<String> = emptyList(),
+        random: Random = Random.Default
+    ): List<ShortsIndexEntry> {
+        val unique = uniqueCandidates(entries)
+        if (unique.size <= 1) return unique
+        var ordered = unique.shuffled(random)
+        var attempts = 0
+        while (ordered.map { it.item.id } == previousOrderIds && attempts < MAX_SHUFFLE_ATTEMPTS) {
+            ordered = unique.shuffled(random)
+            attempts++
+        }
+        if (ordered.map { it.item.id } == previousOrderIds) {
+            val swapped = ordered.toMutableList()
+            val swapIndex = swapped.indexOfFirst { it.item.id != swapped[0].item.id }
+            if (swapIndex > 0) {
+                val first = swapped[0]
+                swapped[0] = swapped[swapIndex]
+                swapped[swapIndex] = first
+            }
+            ordered = swapped
+        }
+        return ordered
+    }
+
+    /**
+     * Reconciles [orderIds] with the latest [candidates] without reshuffling:
+     * known items keep their relative session order, removed items are
+     * dropped, and newly indexed items are appended in candidate order.
+     */
+    fun applyOrder(
+        candidates: List<ShortsIndexEntry>,
+        orderIds: List<String>
+    ): List<ShortsIndexEntry> {
+        val unique = uniqueCandidates(candidates)
+        if (unique.isEmpty()) return emptyList()
+        val byId = unique.associateBy { it.item.id }
+        val ordered = ArrayList<ShortsIndexEntry>(unique.size)
+        val seen = HashSet<String>(unique.size)
+        for (id in orderIds) {
+            if (!seen.add(id)) continue
+            val entry = byId[id] ?: continue
+            ordered.add(entry)
+        }
+        for (entry in unique) {
+            if (seen.add(entry.item.id)) ordered.add(entry)
+        }
+        return ordered
+    }
+}
+
+/**
+ * Holds the randomized order of one Shorts feed (vertical or horizontal) for
+ * the active viewing session. Both feeds own separate instances, so one feed
+ * can never overwrite the other's session state.
+ *
+ * - [beginSession] marks the next [refresh] as a fresh session shuffle.
+ * - While the session is active, [refresh] keeps the established order stable
+ *   across repository updates and only appends newly discovered items.
+ * - [applyOrder] lets an explicit sort action replace the session order
+ *   without disturbing playback in the other feed.
+ */
+class ShortsFeedShuffleSession(
+    private val random: Random = Random.Default
+) {
+    var orderIds: List<String> = emptyList()
+        private set
+    var active: Boolean = false
+        private set
+    var pendingFreshShuffle: Boolean = false
+        private set
+    private var previousOrderIds: List<String> = emptyList()
+
+    fun beginSession(
+        candidates: List<ShortsIndexEntry>,
+        previousOrderIds: List<String>
+    ): List<ShortsIndexEntry> {
+        active = true
+        pendingFreshShuffle = true
+        this.previousOrderIds = previousOrderIds
+        return refresh(candidates)
+    }
+
+    /** Cancels a pending fresh shuffle when leaving before the feed loaded. */
+    fun cancelPendingShuffle() {
+        pendingFreshShuffle = false
+        // A session that never produced an order must not keep persisting
+        // default repository order while the screen is closed.
+        if (orderIds.isEmpty()) active = false
+    }
+
+    /** Returns a freshly shuffled complete order, avoiding the previous one. */
+    fun reshuffle(
+        candidates: List<ShortsIndexEntry>,
+        avoidOrderIds: List<String> = orderIds
+    ): List<ShortsIndexEntry> {
+        val unique = ShortsFeedShuffler.uniqueCandidates(candidates)
+        if (unique.isEmpty()) {
+            // An empty feed never discards the active session order; it is
+            // restored when indexed videos become available again.
+            pendingFreshShuffle = false
+            return emptyList()
+        }
+        val shuffled = ShortsFeedShuffler.shuffle(unique, avoidOrderIds, random)
+        orderIds = shuffled.map { it.item.id }
+        active = true
+        pendingFreshShuffle = false
+        return shuffled
+    }
+
+    /** Replaces the active session order with an explicit sorted order. */
+    fun applyOrder(candidates: List<ShortsIndexEntry>, entries: List<ShortsIndexEntry>): List<ShortsIndexEntry> {
+        val unique = ShortsFeedShuffler.uniqueCandidates(candidates)
+        if (unique.isEmpty()) {
+            pendingFreshShuffle = false
+            return emptyList()
+        }
+        val allowed = unique.map { it.item.id }.toSet()
+        val order = ArrayList<String>(entries.size)
+        val seen = HashSet<String>()
+        for (entry in entries) {
+            val id = entry.item.id
+            if (id in allowed && seen.add(id)) order.add(id)
+        }
+        for (entry in unique) {
+            if (seen.add(entry.item.id)) order.add(entry.item.id)
+        }
+        orderIds = order
+        active = true
+        pendingFreshShuffle = false
+        return ShortsFeedShuffler.applyOrder(unique, order)
+    }
+
+    /**
+     * Resolves the feed entries against the latest repository candidates.
+     * Generates the fresh shuffle when it is still pending and candidates are
+     * available; otherwise preserves the session order.
+     */
+    fun refresh(candidates: List<ShortsIndexEntry>): List<ShortsIndexEntry> {
+        val unique = ShortsFeedShuffler.uniqueCandidates(candidates)
+        if (!active) return unique
+        if (pendingFreshShuffle) {
+            if (unique.isEmpty()) return emptyList()
+            return reshuffle(unique, previousOrderIds)
+        }
+        if (unique.isEmpty()) {
+            // Keep orderIds intact across an empty repository snapshot so the
+            // same session resumes in the same order when videos return.
+            return emptyList()
+        }
+        val ordered = ShortsFeedShuffler.applyOrder(unique, orderIds)
+        orderIds = ordered.map { it.item.id }
+        return ordered
+    }
+}
+
 /** Normalize an Emby date-ish string for deterministic display/sorting. */
 fun String.shortDateLabel(): String {
     val value = trim()

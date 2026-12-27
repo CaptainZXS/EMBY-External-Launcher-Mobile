@@ -9,6 +9,10 @@
     <!-- Required by Media3/ExoPlayer C.WAKE_MODE_NETWORK (Shorts and normal playback). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Standalone media server foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".EmbyLauncherApp"
@@ -92,6 +96,12 @@
             android:name=".OfflineEngineJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- Reliable standalone server host while the application is backgrounded. -->
+        <service
+            android:name=".server.ServerForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>

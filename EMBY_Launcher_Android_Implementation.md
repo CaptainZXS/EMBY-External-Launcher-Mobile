@@ -314,8 +314,13 @@ available and is kept isolated from the new Compose launcher UI.
     from last position, and Emby playback start/progress/pause/seek/stop reporting through
     the sequential repository report queue.
   - Single-Short feeds loop in the same playback session; multi-Short feeds advance
-    automatically to the next Short or the end page. Watched Shorts remain in the feed;
-    ordering prioritizes recently added items from the index.
+    automatically to the next Short or the end page. Watched Shorts remain in the feed.
+    Each screen entry for either the vertical feed or the horizontal landscape feed
+    shuffles the complete available candidate collection into a fresh session order
+    (deduplicated; never repeating the immediately previous persisted order when two or
+    more videos exist). The established order stays stable across repository updates,
+    rescans and paging, appending only newly indexed videos; vertical and landscape
+    feeds keep separate candidate pools, session state and persisted last-order keys.
   - Controls (auto-hide after the configured delay, default 3.6 s while playing; tap to
     reveal/hide): play/pause, mute/unmute, open item details, return to libraries, close/exit,
     title, optional overview, source library chip, duration/year/rating metadata, and a

@@ -141,7 +141,7 @@ class RemoteReceiverIntegrationTest {
 
     @org.junit.After
     fun tearDown() {
-        controller.dispose()
+        if (::controller.isInitialized) controller.dispose()
         executor.shutdownNow()
     }
 

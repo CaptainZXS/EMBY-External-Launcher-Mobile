@@ -1,5 +1,24 @@
 # EMBY External Launcher for Android
 
+## Standalone media server (host from Android)
+
+The Android application can host its own standalone media server, implemented
+entirely in `server/` (Kotlin). It implements the same `/api/v1` contract,
+portable SQLite schema, browser interface and Emby-compatible client adapter as
+the Windows server, so a server created on Android is accessible from the
+Windows app, this Android app and a normal web browser on the LAN.
+
+Choose **Create New Server** on the login screen to create the administrator
+account, generate the persistent server identity/database, register multiple
+SAF folders with persisted URI permissions, create libraries and scan real
+media. The server runs in `ServerForegroundService` (`dataSync`) so it stays
+available when the app is backgrounded, binds to LAN with a private-IP guard,
+streams original SAF documents with HTTP Range/seek support, and generates
+landscape/portrait artwork manually from a frame at 65% of the video duration
+(<= 50 KB JPEG). Data lives in `<app.filesDir>/server/` (`server.json`,
+`server.db`, `artwork/`). See `server/SERVER_ARCHITECTURE.md`,
+`server/API_CONTRACT.md` and `server/DATABASE_SCHEMA.md`.
+
 Android launcher for EMBY External Launcher with native Emby authentication, libraries,
 playback and an independent WebView remote control.
 
@@ -231,9 +250,13 @@ playback and an independent WebView remote control.
   and Back to libraries; a single-Short feed loops in the same playback session, while
   multi-Short feeds advance automatically and never permanently exclude watched Shorts. The
   landscape feed places its compact icon-only action column vertically on the right edge by
-  default (customizable to the left), clear of the top bar and bottom navigation. Feed
-  ordering prioritizes recently added items and restores the last watched Short position
-  across app restarts.
+  default (customizable to the left), clear of the top bar and bottom navigation. Every
+  entry into Vertical Shorts or Horizontal Shorts shuffles the complete available collection
+  into a fresh random order for that session (never repeating the immediately previous order
+  when two or more videos exist), keeps the order stable while the feed stays open, and
+  restores the last watched Short position across app restarts. Horizontal Shorts retains
+  its Date added (newest/oldest) and Random sort tabs, and both modes track their previous
+  shuffle order separately.
 - **Player gestures (vertical and landscape):** left-edge vertical drag adjusts this window's
   brightness (up brighter), right-edge vertical drag adjusts real media volume
   (`AudioManager.STREAM_MUSIC`, up louder), and press-and-hold anywhere on the video activates
@@ -258,7 +281,8 @@ playback and an independent WebView remote control.
   `shorts_volume_gesture_enabled`, `shorts_brightness_sensitivity`,
   `shorts_volume_sensitivity`, `shorts_hold_delay_ms`, `shorts_show_playback_controls`,
   `shorts_auto_hide_controls`, `shorts_controls_auto_hide_ms`, `shorts_gesture_indicators`,
-  `shorts_landscape_controls_position`, `shorts_control_scale`, `shorts_control_spacing`, plus
+  `shorts_landscape_controls_position`, `shorts_control_scale`, `shorts_control_spacing`,
+  `shorts_last_shuffle_order_vertical`, `shorts_last_shuffle_order_landscape`, plus
   `nav_layout_v1` for navigation visibility/order).
 - **Tests:** 51 automated Shorts tests (`ShortsPipelineTest` 31 + `ShortsSettingsTest` 10 +
   `ShortsGestureRulesTest` 10) cover classification thresholds/ratios/durations, missing

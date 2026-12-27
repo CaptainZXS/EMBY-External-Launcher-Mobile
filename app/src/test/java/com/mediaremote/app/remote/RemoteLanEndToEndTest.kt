@@ -148,7 +148,7 @@ class RemoteLanEndToEndTest {
 
     @After
     fun tearDown() {
-        controller.dispose()
+        if (::controller.isInitialized) controller.dispose()
     }
 
     private fun waitUntil(label: String, timeoutMs: Long = 12_000, condition: (RemoteControllerState) -> Boolean) {

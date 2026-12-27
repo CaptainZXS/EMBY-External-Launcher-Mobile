@@ -433,15 +433,15 @@ class PlayerActivity : Activity(), Player.Listener {
         val headers = mapOf(
             "X-Emby-Token" to session.accessToken,
             "X-Emby-Client" to "EMBY External Launcher Android",
-            "X-Emby-Client-Version" to "2.0.4.1",
+            "X-Emby-Client-Version" to "4.0.4",
             "X-Emby-Device-Name" to deviceName(),
             "X-Emby-Device-Id" to authClient.deviceId,
             "Accept" to "*/*",
-            "User-Agent" to "EMBY External Launcher Android/2.0.4.1 (Media3)"
+            "User-Agent" to "EMBY External Launcher Android/4.0.4 (Media3)"
         )
         val httpFactory = DefaultHttpDataSource.Factory()
             .setDefaultRequestProperties(headers)
-            .setUserAgent("EMBY External Launcher Android/2.0.4.1 (Media3)")
+            .setUserAgent("EMBY External Launcher Android/4.0.4 (Media3)")
             .setConnectTimeoutMs(9_000)
             .setReadTimeoutMs(18_000)
             .setAllowCrossProtocolRedirects(false)
@@ -859,7 +859,7 @@ class PlayerActivity : Activity(), Player.Listener {
             connection.setRequestProperty("X-Emby-Token", session.accessToken)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Accept-Encoding", "identity")
-            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.4.1 (Media3)")
+            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/4.0.4 (Media3)")
             if (method == "POST") {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -898,7 +898,7 @@ class PlayerActivity : Activity(), Player.Listener {
             connection.setRequestProperty("X-Emby-Token", session.accessToken)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.4.1 (Media3)")
+            connection.setRequestProperty("User-Agent", "EMBY External Launcher Android/4.0.4 (Media3)")
             val bytes = body.toString().toByteArray(Charsets.UTF_8)
             connection.setFixedLengthStreamingMode(bytes.size)
             connection.outputStream.use { it.write(bytes) }

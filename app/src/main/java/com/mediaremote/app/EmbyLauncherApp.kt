@@ -30,6 +30,9 @@ class EmbyLauncherApp : Application() {
         // including after app updates that reset component state.
         container.appIconManager.apply(container.preferences.appIconStyle.value)
         OfflineEngineJobService.schedule(this)
+        // Restore a previously created standalone media server in a foreground
+        // service so hosted libraries stay available while the app is backgrounded.
+        com.mediaremote.app.server.ServerForegroundService.start(this)
     }
 
     companion object {
@@ -693,6 +696,28 @@ class AppPreferences(
         get() = store.getString(KEY_SHORTS_LAST_LANDSCAPE_ITEM, null).orEmpty()
         set(value) = store.putString(KEY_SHORTS_LAST_LANDSCAPE_ITEM, value)
 
+    /** Last vertical Shorts shuffled order, used to avoid repeating it on reopen. */
+    var shortsLastVerticalShuffleOrder: List<String>
+        get() = decodeShuffleOrder(store.getString(KEY_SHORTS_LAST_VERTICAL_SHUFFLE_ORDER, null))
+        set(value) = store.putString(
+            KEY_SHORTS_LAST_VERTICAL_SHUFFLE_ORDER,
+            encodeShuffleOrder(value)
+        )
+
+    /** Last horizontal/landscape shuffled order, tracked independently. */
+    var shortsLastLandscapeShuffleOrder: List<String>
+        get() = decodeShuffleOrder(store.getString(KEY_SHORTS_LAST_LANDSCAPE_SHUFFLE_ORDER, null))
+        set(value) = store.putString(
+            KEY_SHORTS_LAST_LANDSCAPE_SHUFFLE_ORDER,
+            encodeShuffleOrder(value)
+        )
+
+    private fun encodeShuffleOrder(ids: List<String>): String =
+        ids.filter { it.isNotBlank() }.joinToString(SHUFFLE_ORDER_SEPARATOR)
+
+    private fun decodeShuffleOrder(raw: String?): List<String> =
+        raw?.split(SHUFFLE_ORDER_SEPARATOR)?.filter { it.isNotBlank() } ?: emptyList()
+
     /** Persisted sort order for the independent landscape video feed. */
     var shortsLandscapeFeedOrder: ShortsLandscapeFeedOrder
         get() = ShortsLandscapeFeedOrder.fromKey(
@@ -770,6 +795,9 @@ class AppPreferences(
         private const val KEY_SHORTS_CONTROL_SPACING = "shorts_control_spacing"
         private const val KEY_SHORTS_LAST_ITEM = "shorts_last_item_id"
         private const val KEY_SHORTS_LAST_LANDSCAPE_ITEM = "shorts_last_landscape_item_id"
+        private const val KEY_SHORTS_LAST_VERTICAL_SHUFFLE_ORDER = "shorts_last_shuffle_order_vertical"
+        private const val KEY_SHORTS_LAST_LANDSCAPE_SHUFFLE_ORDER = "shorts_last_shuffle_order_landscape"
+        private const val SHUFFLE_ORDER_SEPARATOR = "\u001F"
         private const val KEY_SHORTS_LANDSCAPE_FEED_ORDER = "shorts_landscape_feed_order"
         private const val KEY_SHORTS_LANDSCAPE_MAX_DURATION = "shorts_landscape_max_duration_seconds"
         private const val KEY_SHORTS_LANDSCAPE_ASPECT_THRESHOLD = "shorts_landscape_aspect_ratio_threshold"

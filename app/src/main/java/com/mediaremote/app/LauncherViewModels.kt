@@ -243,6 +243,27 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /**
+     * Connects the existing launcher client (Emby-compatible adapter) to a
+     * standalone server created on this device, reusing the hardened encrypted
+     * session store, restore/reconnect and logout machinery.
+     */
+    fun connectLocalStandaloneServer(baseUrl: String, username: String, password: String) {
+        com.mediaremote.app.server.ServerForegroundService.start(getApplication())
+        viewModelScope.launch {
+            _auth.value = _auth.value.copy(busy = true, error = "")
+            when (val result = repository.login(baseUrl, username, password, remember = true)) {
+                is ApiResult.Success -> {
+                    _auth.value = AuthUiState(rememberMe = true)
+                    shortsRepository.onSessionActive()
+                }
+                is ApiResult.Error -> {
+                    _auth.value = _auth.value.copy(busy = false, error = result.message)
+                }
+            }
+        }
+    }
+
     fun clearAuthMessage() {
         _auth.value = _auth.value.copy(error = "", notice = "")
     }

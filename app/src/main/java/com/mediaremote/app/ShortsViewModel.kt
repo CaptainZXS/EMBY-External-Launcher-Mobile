@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.random.Random
 
 /** One-shot UI events emitted by the Shorts feed. */
 sealed interface ShortsUiEvent {
@@ -147,6 +148,17 @@ class ShortsViewModel(
     private var landscapeFeedSyncing = false
     private var landscapeSyncGuardUntilNanos = 0L
 
+    // Complete candidate collections from the latest repository state. Feed
+    // order is derived from these once per viewing session, never per render.
+    private var portraitCandidates: List<ShortsIndexEntry> = emptyList()
+    private var landscapeCandidates: List<ShortsIndexEntry> = emptyList()
+    // Independent shuffled session state for each feed mode; each view model
+    // and each mode keep their own order so one feed never overwrites another.
+    private val portraitShuffleSession = ShortsFeedShuffleSession()
+    private val landscapeShuffleSession = ShortsFeedShuffleSession()
+    private var lastPersistedVerticalOrderIds: List<String> = emptyList()
+    private var lastPersistedLandscapeOrderIds: List<String> = emptyList()
+
     init {
         _state.update { it.copy(landscapeFeedOrder = landscapeFeedOrder) }
         viewModelScope.launch { shortsRepository.prepareForActiveSession() }
@@ -178,6 +190,9 @@ class ShortsViewModel(
 
     fun onScreenEntered() {
         screenEntered = true
+        // Every entry into either Shorts mode starts a fresh randomized order
+        // of the complete available collection for this session.
+        beginShuffleForActiveFeed()
         val session = embyRepository.activeSessionOrNull() ?: return
         ensureController(session)
         val ctrl = controller ?: return
@@ -205,6 +220,8 @@ class ShortsViewModel(
     fun onScreenLeft() {
         endHoldToSeek2x()
         screenEntered = false
+        portraitShuffleSession.cancelPendingShuffle()
+        landscapeShuffleSession.cancelPendingShuffle()
         landscapeFeedSyncing = false
         pendingLoadJob?.cancel()
         prefetchJob?.cancel()
@@ -364,9 +381,11 @@ class ShortsViewModel(
      *  landscape video feed. The shared playback controller is stopped so the
      *  current item does not keep playing across the mode switch. */
     fun setLandscapeMode(enabled: Boolean) {
+        val changed = _state.value.landscapeMode != enabled
         _state.update { it.copy(landscapeMode = enabled) }
         cancelPendingLoads()
         controller?.stopForPageSwitch()
+        if (changed && screenEntered) beginShuffleForActiveFeed()
     }
 
     /** Called whenever the landscape pager's current page changes
@@ -457,19 +476,30 @@ class ShortsViewModel(
     fun setLandscapeOrder(order: ShortsLandscapeFeedOrder) {
         val reshuffle = order == ShortsLandscapeFeedOrder.RANDOM
         if (landscapeFeedOrder == order && !reshuffle) return
-        val seed = if (reshuffle) kotlin.random.Random.nextInt() else landscapeRandomSeed
+        val seed = if (reshuffle) Random.nextInt() else landscapeRandomSeed
         // Suppress intermediate pager callbacks while the pager repositions to
         // the same anchor in the newly sorted list.
         landscapeFeedSyncing = true
         landscapeFeedOrder = order
         landscapeRandomSeed = seed
         preferences.shortsLandscapeFeedOrder = order
-        landscapeItems = ShortsFeedSorter.sortLandscape(
-            landscapeItems,
-            preferences.landscapeAspectRatioThreshold,
-            order,
-            seed
-        )
+        landscapeItems = when (order) {
+            ShortsLandscapeFeedOrder.RANDOM -> {
+                // Manual reshuffle from the sort tab: fresh random order that
+                // never immediately repeats the current one.
+                landscapeShuffleSession.reshuffle(landscapeCandidates)
+            }
+            ShortsLandscapeFeedOrder.DATE_ADDED_NEWEST,
+            ShortsLandscapeFeedOrder.DATE_ADDED_OLDEST -> {
+                val sorted = ShortsFeedSorter.sortLandscape(
+                    landscapeCandidates,
+                    preferences.landscapeAspectRatioThreshold,
+                    order
+                )
+                landscapeShuffleSession.applyOrder(landscapeCandidates, sorted)
+            }
+        }
+        persistLandscapeShuffleOrder()
         _state.update {
             it.copy(
                 landscapeItems = landscapeItems,
@@ -746,14 +776,147 @@ class ShortsViewModel(
     }
 
     private fun applyRepositoryState(repoState: ShortsRepositoryState) {
-        val sorted = ShortsFeedSorter.sort(repoState.shorts, feedOrder)
-        landscapeItems = ShortsFeedSorter.sortLandscape(
+        // Keep the complete candidate collection from the persistent index.
+        // Portrait and landscape feeds filter independently and never share
+        // candidate pools or session order.
+        portraitCandidates = ShortsFeedSorter.sort(repoState.shorts, feedOrder)
+        landscapeCandidates = ShortsFeedSorter.sortLandscape(
             repoState.allVideos.ifEmpty { repoState.shorts },
             preferences.landscapeAspectRatioThreshold,
-            landscapeFeedOrder,
-            landscapeRandomSeed
+            ShortsLandscapeFeedOrder.DATE_ADDED_NEWEST
         )
-        if (sorted.isEmpty()) {
+        val portraitItems = resolvePortraitItems()
+        landscapeItems = resolveLandscapeItems()
+        reconcilePortraitAnchor(portraitItems)
+        reconcileLandscapeAnchor(landscapeItems)
+        _state.update { current ->
+            current.copy(
+                loaded = repoState.loaded,
+                items = portraitItems,
+                anchorItemId = currentPageItemId,
+                landscapeItems = landscapeItems,
+                landscapeAnchorItemId = landscapePageItemId,
+                landscapeFeedOrder = landscapeFeedOrder,
+                landscapeRandomSeed = landscapeRandomSeed,
+                scanning = repoState.scanning,
+                scanStatus = repoState.scanStatus,
+                scanError = repoState.scanError,
+                scanProgress = repoState.progress,
+                lastSuccessfulScanAt = repoState.lastSuccessfulScanAt,
+                detectedCount = portraitItems.size,
+                player = controller?.state?.value ?: current.player
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------ session shuffle
+
+    /** Starts a fresh randomized order for the feed that is being opened. */
+    private fun beginShuffleForActiveFeed() {
+        if (_state.value.landscapeMode) {
+            beginLandscapeShuffleSession()
+        } else {
+            beginPortraitShuffleSession()
+        }
+    }
+
+    private fun beginPortraitShuffleSession() {
+        val entries = portraitShuffleSession.beginSession(
+            candidates = portraitCandidates,
+            previousOrderIds = preferences.shortsLastVerticalShuffleOrder
+        )
+        persistVerticalShuffleOrder()
+        reconcilePortraitAnchor(entries)
+        _state.update {
+            it.copy(
+                items = entries,
+                anchorItemId = currentPageItemId
+            )
+        }
+    }
+
+    private fun beginLandscapeShuffleSession() {
+        // Each open of Horizontal Shorts starts on the Randomized order tab
+        // with a fresh session seed; the persisted tab preference is left
+        // untouched until the user selects a sort order explicitly.
+        landscapeFeedOrder = ShortsLandscapeFeedOrder.RANDOM
+        landscapeRandomSeed = Random.nextInt()
+        val entries = landscapeShuffleSession.beginSession(
+            candidates = landscapeCandidates,
+            previousOrderIds = preferences.shortsLastLandscapeShuffleOrder
+        )
+        persistLandscapeShuffleOrder()
+        landscapeItems = entries
+        reconcileLandscapeAnchor(entries)
+        _state.update {
+            it.copy(
+                landscapeItems = landscapeItems,
+                landscapeAnchorItemId = landscapePageItemId,
+                landscapeFeedOrder = landscapeFeedOrder,
+                landscapeRandomSeed = landscapeRandomSeed
+            )
+        }
+    }
+
+    private fun resolvePortraitItems(): List<ShortsIndexEntry> {
+        if (!portraitShuffleSession.active) return portraitCandidates
+        val entries = portraitShuffleSession.refresh(portraitCandidates)
+        persistVerticalShuffleOrder()
+        return entries
+    }
+
+    private fun resolveLandscapeItems(): List<ShortsIndexEntry> {
+        if (!landscapeShuffleSession.active) {
+            return ShortsFeedSorter.sortLandscape(
+                landscapeCandidates,
+                preferences.landscapeAspectRatioThreshold,
+                landscapeFeedOrder,
+                landscapeRandomSeed
+            )
+        }
+        if (landscapeFeedOrder != ShortsLandscapeFeedOrder.RANDOM) {
+            // Explicit date-added tabs keep their documented ordering when the
+            // index gains new videos; only the shuffled session is frozen.
+            val sorted = ShortsFeedSorter.sortLandscape(
+                landscapeCandidates,
+                preferences.landscapeAspectRatioThreshold,
+                landscapeFeedOrder
+            )
+            if (sorted.isNotEmpty()) {
+                landscapeShuffleSession.applyOrder(landscapeCandidates, sorted)
+            }
+            persistLandscapeShuffleOrder()
+            return sorted
+        }
+        val entries = landscapeShuffleSession.refresh(landscapeCandidates)
+        persistLandscapeShuffleOrder()
+        return entries
+    }
+
+    private fun persistVerticalShuffleOrder() {
+        val ids = portraitShuffleSession.orderIds
+        if (!portraitShuffleSession.pendingFreshShuffle &&
+            ids.isNotEmpty() &&
+            ids != lastPersistedVerticalOrderIds
+        ) {
+            lastPersistedVerticalOrderIds = ids
+            preferences.shortsLastVerticalShuffleOrder = ids
+        }
+    }
+
+    private fun persistLandscapeShuffleOrder() {
+        val ids = landscapeShuffleSession.orderIds
+        if (!landscapeShuffleSession.pendingFreshShuffle &&
+            ids.isNotEmpty() &&
+            ids != lastPersistedLandscapeOrderIds
+        ) {
+            lastPersistedLandscapeOrderIds = ids
+            preferences.shortsLastLandscapeShuffleOrder = ids
+        }
+    }
+
+    private fun reconcilePortraitAnchor(items: List<ShortsIndexEntry>) {
+        if (items.isEmpty()) {
             if (controller?.state?.value?.activeItemId != null) {
                 cancelPendingLoads()
                 controller?.stopForPageSwitch()
@@ -763,74 +926,40 @@ class ShortsViewModel(
             anchorInitialized = false
             userSelectedPage = false
             onEndPage = false
-        } else {
-            val currentStillPresent = currentPageItemId != null &&
-                sorted.any { it.item.id == currentPageItemId }
-            when {
-                !anchorInitialized -> {
-                    val savedIndex = sorted.indexOfFirst {
-                        it.item.id == preferences.shortsLastItemId
-                    }
-                    val initial = savedIndex.takeIf { it >= 0 } ?: 0
-                    currentPageItemId = sorted[initial].item.id
-                    lastPageIndex = initial
-                    anchorInitialized = true
-                    userSelectedPage = false
-                    onEndPage = false
-                }
-                currentPageItemId == null && !onEndPage -> {
-                    val savedIndex = sorted.indexOfFirst {
-                        it.item.id == preferences.shortsLastItemId
-                    }
-                    val initial = savedIndex.takeIf { it >= 0 } ?: 0
-                    currentPageItemId = sorted[initial].item.id
-                    lastPageIndex = initial
-                }
-                currentPageItemId != null && !currentStillPresent -> {
-                    val fallback = lastPageIndex.coerceIn(0, sorted.lastIndex)
-                    currentPageItemId = sorted[fallback].item.id
-                    lastPageIndex = fallback
-                    onEndPage = false
-                }
-            }
+            return
         }
-        // Landscape candidates are derived from the full index independently of
-        // the portrait Shorts feed, which may legitimately be empty.
-        if (landscapeItems.isEmpty()) {
+        val preferred = currentPageItemId?.takeIf { id -> items.any { it.item.id == id } }
+            ?: preferences.shortsLastItemId.takeIf { id -> id.isNotBlank() && items.any { it.item.id == id } }
+        val index = when {
+            preferred != null -> items.indexOfFirst { it.item.id == preferred }
+            anchorInitialized -> lastPageIndex.coerceIn(0, items.lastIndex)
+            else -> 0
+        }
+        currentPageItemId = items[index].item.id
+        lastPageIndex = index
+        anchorInitialized = true
+        onEndPage = false
+    }
+
+    private fun reconcileLandscapeAnchor(items: List<ShortsIndexEntry>) {
+        if (items.isEmpty()) {
             landscapePageItemId = null
             landscapeLastPageIndex = 0
             landscapeInitialized = false
-        } else if (!landscapeInitialized) {
-            val savedIndex = landscapeItems.indexOfFirst {
-                it.item.id == preferences.shortsLastLandscapeItemId
+            return
+        }
+        val preferred = landscapePageItemId?.takeIf { id -> items.any { it.item.id == id } }
+            ?: preferences.shortsLastLandscapeItemId.takeIf { id ->
+                id.isNotBlank() && items.any { it.item.id == id }
             }
-            val initial = savedIndex.takeIf { it >= 0 } ?: 0
-            landscapePageItemId = landscapeItems[initial].item.id
-            landscapeLastPageIndex = initial
-            landscapeInitialized = true
-        } else if (landscapePageItemId != null &&
-            landscapeItems.none { it.item.id == landscapePageItemId }
-        ) {
-            val fallback = landscapeLastPageIndex.coerceIn(0, landscapeItems.lastIndex)
-            landscapePageItemId = landscapeItems[fallback].item.id
-            landscapeLastPageIndex = fallback
+        val index = when {
+            preferred != null -> items.indexOfFirst { it.item.id == preferred }
+            landscapeInitialized -> landscapeLastPageIndex.coerceIn(0, items.lastIndex)
+            else -> 0
         }
-        _state.update { current ->
-            current.copy(
-                loaded = repoState.loaded,
-                items = sorted,
-                anchorItemId = currentPageItemId,
-                landscapeItems = landscapeItems,
-                landscapeAnchorItemId = landscapePageItemId,
-                scanning = repoState.scanning,
-                scanStatus = repoState.scanStatus,
-                scanError = repoState.scanError,
-                scanProgress = repoState.progress,
-                lastSuccessfulScanAt = repoState.lastSuccessfulScanAt,
-                detectedCount = sorted.size,
-                player = controller?.state?.value ?: current.player
-            )
-        }
+        landscapePageItemId = items[index].item.id
+        landscapeLastPageIndex = index
+        landscapeInitialized = true
     }
 
     override fun onCleared() {
