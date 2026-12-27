@@ -37,11 +37,19 @@ object SafFolderStore {
         }
 
     fun displayName(context: Context, treeUri: Uri): String {
-        val docId = try { DocumentsContract.getTreeDocumentId(treeUri) } catch (_: Exception) { return treeUri.lastPathSegment ?: "Folder" }
+        val docId = try { DocumentsContract.getTreeDocumentId(treeUri) } catch (_: Exception) {
+            return fallbackName(treeUri)
+        }
         val childrenUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-        return queryDisplayName(context.contentResolver, childrenUri)
-            ?: treeUri.lastPathSegment?.substringAfter(':')?.replace("%20", " ")
-            ?: "Media folder"
+        return queryDisplayName(context.contentResolver, childrenUri)?.trim().takeUnless { it.isNullOrBlank() }
+            ?: fallbackName(treeUri)
+    }
+
+    private fun fallbackName(treeUri: Uri): String {
+        val segment = treeUri.lastPathSegment ?: return "Media folder"
+        val decoded = try { Uri.decode(segment) } catch (_: Exception) { segment }
+        val afterColon = decoded.substringAfter(':', decoded).trim('/').trim()
+        return afterColon.ifBlank { decoded.trim('/').ifBlank { "Media folder" } }
     }
 
     private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? = try {

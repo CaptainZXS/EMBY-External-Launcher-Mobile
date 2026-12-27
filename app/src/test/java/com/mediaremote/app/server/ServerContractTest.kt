@@ -180,6 +180,45 @@ class ServerContractTest {
     }
 
     @Test
+    fun queryTokensOnlyAllowedForMediaAndArtworkElements() {
+        assertTrue(StandaloneServerHost.allowsQueryToken("/api/v1/items/abc/stream"))
+        assertTrue(StandaloneServerHost.allowsQueryToken("/api/v1/items/abc/artwork"))
+        assertTrue(StandaloneServerHost.allowsQueryToken("/Videos/abc/stream.mp4"))
+        assertTrue(StandaloneServerHost.allowsQueryToken("/Items/abc/Images/Primary"))
+        assertFalse(StandaloneServerHost.allowsQueryToken("/api/v1/libraries"))
+        assertFalse(StandaloneServerHost.allowsQueryToken("/api/v1/folders"))
+        assertFalse(StandaloneServerHost.allowsQueryToken("/api/v1/auth/me"))
+        val request = StandaloneServerHost.HttpRequest(
+            method = "GET",
+            path = "/api/v1/libraries",
+            query = mapOf("token" to "secret-token", "api_key" to "secret-key"),
+            headers = emptyMap(),
+            body = ByteArray(0)
+        )
+        assertEquals("", request.token())
+        assertEquals("secret-token", request.token(allowQuery = true))
+        val headerRequest = StandaloneServerHost.HttpRequest(
+            method = "GET",
+            path = "/api/v1/libraries",
+            query = emptyMap(),
+            headers = mapOf("Authorization" to "Bearer header-token"),
+            body = ByteArray(0)
+        )
+        assertEquals("header-token", headerRequest.token())
+    }
+
+    @Test
+    fun folderRequestCarriesDisplayNameAndReference() {
+        val request = FolderRequest("Movies", "content://tree/primary%3AMovies", "saf")
+        val restored = ServerJson.fromJson(ServerJson.toJson(request), FolderRequest::class.java)
+        assertEquals(request, restored)
+        val blankName = FolderRequest("", "content://tree/primary%3AMovies", "saf")
+        val restoredBlank = ServerJson.fromJson(ServerJson.toJson(blankName), FolderRequest::class.java)
+        assertEquals("", restoredBlank!!.name)
+        assertEquals("content://tree/primary%3AMovies", restoredBlank.reference)
+    }
+
+    @Test
     fun artworkUses65PercentTimelineAnd50KBLimit() {
         assertEquals(0.65, ArtworkGenerator.TIMELINE_FRACTION, 0.0001)
         assertEquals(50 * 1024, ArtworkGenerator.MAX_ARTWORK_BYTES)

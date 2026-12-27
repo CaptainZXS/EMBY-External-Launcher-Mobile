@@ -19,8 +19,9 @@ kept at `<Windows root>/server/API_CONTRACT.md` and `<Android root>/server/API_C
   ever invented when extraction fails**.
 - Authentication: `Authorization: Bearer <token>` on all endpoints except
   `GET /api/v1/system/info/public`, `POST /api/v1/setup/initialize`,
-  `POST /api/v1/auth/login`, and browser static assets. For media elements
-  (`<video>`, `<img>`), `?token=<token>` is accepted as an equivalent credential.
+  `POST /api/v1/auth/login`, and browser static assets. For media/artwork elements
+  (`<video>`, `<img>`, stream/artwork endpoints only), `?token=<token>` / `?api_key=`
+  is accepted as an equivalent credential; API and management endpoints require a header.
 - Token is 32 cryptographically random bytes encoded base64url; only its SHA-256
   hash is stored in the server database.
 
@@ -39,6 +40,7 @@ Every non-2xx JSON response uses:
 | 403 | `FORBIDDEN` | Authenticated user lacks permission / `NETWORK_RESTRICTED` |
 | 404 | `NOT_FOUND` | Unknown resource |
 | 409 | `CONFLICT` | Server already initialized, duplicate name, etc. |
+| 429 | `TOO_MANY_REQUESTS` | Too many failed sign-in attempts (10 per username per 60 seconds) |
 | 410 | `MEDIA_UNAVAILABLE` | Registered folder/missing file is inaccessible |
 | 413 | `PAYLOAD_TOO_LARGE` | Request body too large |
 | 416 | `RANGE_NOT_SATISFIABLE` | Invalid byte range |
@@ -215,8 +217,9 @@ an initial session token, and starts listening.
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/v1/folders` | – | `{folders: [RegisteredFolder]}` |
-| POST | `/api/v1/folders` | `{name, reference, kind}` | `201 RegisteredFolder` |
-| DELETE | `/api/v1/folders/{id}` | – | `204` (removes folder references; indexed items remain flagged unavailable until next scan) |
+| POST | `/api/v1/folders` | `{name?, reference, kind}` | `201 RegisteredFolder` (blank `name` derives from path/SAF display name) |
+| PUT | `/api/v1/folders/{id}` | `{name}` | `200 RegisteredFolder` (edits display name only; reference/kind immutable) |
+| DELETE | `/api/v1/folders/{id}` | - | `204` (removes folder references; indexed items remain flagged unavailable until next scan) |
 | GET | `/api/v1/folders/{id}/availability` | – | `{id, available}` |
 
 Android SAF folder registration takes `kind: "saf"` and a tree URI; the host calls

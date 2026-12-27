@@ -391,6 +391,14 @@ class ServerDatabase(context: Context, path: String) :
         return folder
     }
 
+    @Synchronized fun updateFolderName(id: String, name: String): RegisteredFolderDto? {
+        if (getFolder(id) == null) return null
+        writableDatabase.execSQL(
+            "UPDATE registered_folders SET name = ? WHERE id = ?", arrayOf(name, id)
+        )
+        return getFolder(id)
+    }
+
     @Synchronized fun deleteFolder(id: String) {
         writableDatabase.execSQL("DELETE FROM registered_folders WHERE id = ?", arrayOf(id))
     }

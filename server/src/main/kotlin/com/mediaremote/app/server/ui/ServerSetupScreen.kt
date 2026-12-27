@@ -23,7 +23,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,6 +33,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,7 +75,10 @@ private object ServerRoutes {
  * never tied to these composables.
  */
 @Composable
-fun ServerSetupFlow(onClose: () -> Unit) {
+fun ServerSetupFlow(
+    onClose: () -> Unit,
+    onConnectLocalClient: (suspend (baseUrl: String, username: String, password: String) -> String?)? = null
+) {
     val context = LocalContext.current
     val manager = remember { ServerManager.get(context) }
     val state = remember { ServerFlowState(manager) }
@@ -97,10 +103,20 @@ fun ServerSetupFlow(onClose: () -> Unit) {
             composable(ServerRoutes.CREATE) {
                 ServerCreationPage(
                     state = state,
+                    onOpenDashboard = {
+                        navController.navigate(ServerRoutes.DASHBOARD) {
+                            popUpTo(ServerRoutes.CREATE) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                    },
                     onInitialize = {
                         scope.launch {
-                            val ok = state.initialize(context)
-                            if (ok) {
+                            val ok = state.initialize(context) { baseUrl, username, password ->
+                                onConnectLocalClient?.invoke(baseUrl, username, password)
+                            }
+                            if (ok && onConnectLocalClient == null) {
+                                // Standalone usage without an app login callback:
+                                // keep management accessible through the dashboard.
                                 navController.navigate(ServerRoutes.DASHBOARD) {
                                     popUpTo(ServerRoutes.CREATE) { inclusive = true }
                                     launchSingleTop = true
@@ -115,7 +131,7 @@ fun ServerSetupFlow(onClose: () -> Unit) {
                 DashboardPolling(state)
                 ServerDashboardContent(
                     state = state,
-                    onAddFolder = { uri -> scope.launch { state.registerFolder(context, uri) } }
+                    onAddFolder = { uri -> scope.launch { state.prepareFolderSelection(context, uri) } }
                 )
             }
         }
@@ -139,7 +155,7 @@ fun ServerDashboardRoute(onClose: () -> Unit) {
         ServerTopBar(title = "Server Dashboard", onBack = onClose)
         ServerDashboardContent(
             state = state,
-            onAddFolder = { uri -> scope.launch { state.registerFolder(context, uri) } }
+            onAddFolder = { uri -> scope.launch { state.prepareFolderSelection(context, uri) } }
         )
     }
 }
@@ -176,7 +192,11 @@ private fun ServerTopBar(title: String, onBack: () -> Unit) {
 // ============================================================================
 
 @Composable
-private fun ServerCreationPage(state: ServerFlowState, onInitialize: () -> Unit) {
+private fun ServerCreationPage(
+    state: ServerFlowState,
+    onOpenDashboard: () -> Unit,
+    onInitialize: () -> Unit
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -190,22 +210,14 @@ private fun ServerCreationPage(state: ServerFlowState, onInitialize: () -> Unit)
             color = EmbyDesign.colors.textPrimary)
         Spacer(Modifier.height(8.dp))
         Text(
-            "This step only creates the server, database and administrator account and starts the server engine. " +
-                "Media folders, libraries, scanning and artwork are configured afterwards in the server dashboard.",
+            "Only the information required to create and start the server is collected here. After verification " +
+                "the new server is registered as your active server and the app opens Home. Media folders, libraries, " +
+                "scanning and artwork are managed later from Settings → Media Server.",
             style = MaterialTheme.typography.bodySmall,
             color = EmbyDesign.colors.textSecondary
         )
         Spacer(Modifier.height(16.dp))
 
-        OutlinedTextField(
-            value = state.serverName,
-            onValueChange = { state.serverName = it.take(100) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Server name") },
-            enabled = !state.busy,
-            singleLine = true
-        )
-        Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = state.username,
             onValueChange = { state.username = it.take(64) },
@@ -329,7 +341,20 @@ private fun ServerCreationPage(state: ServerFlowState, onInitialize: () -> Unit)
                 Spacer(Modifier.height(4.dp))
                 Text(state.error, color = EmbyDesign.colors.error,
                     style = MaterialTheme.typography.bodySmall)
+                if (state.initialized) {
+                    Spacer(Modifier.height(8.dp))
+                    EmbySecondaryButton(
+                        text = "Server exists · open dashboard",
+                        onClick = onOpenDashboard,
+                        compact = true
+                    )
+                }
             }
+        }
+        if (state.status.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Text(state.status, color = EmbyDesign.colors.accent,
+                style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -348,6 +373,83 @@ private fun ServerDashboardContent(
     val scope = rememberCoroutineScope()
     val treePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) onAddFolder(uri)
+    }
+
+    if (state.renamingFolderId != null) {
+        AlertDialog(
+            onDismissRequest = { if (!state.busy) state.cancelRenameFolder() },
+            title = { Text("Rename folder") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = state.renamingFolderName,
+                        onValueChange = { state.updateRenameFolderName(it) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Folder display name") },
+                        enabled = !state.busy,
+                        singleLine = true
+                    )
+                    if (state.renameFolderError.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(state.renameFolderError, color = EmbyDesign.colors.error,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !state.busy && state.renamingFolderName.trim().isNotEmpty(),
+                    onClick = { scope.launch { state.confirmRenameFolder() } }
+                ) { Text("Save name") }
+            },
+            dismissButton = {
+                TextButton(enabled = !state.busy, onClick = { state.cancelRenameFolder() }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (state.pendingFolderUri != null) {
+        AlertDialog(
+            onDismissRequest = { if (!state.busy) state.cancelPendingFolder() },
+            title = { Text("Register media folder") },
+            text = {
+                Column {
+                    Text("Selected folder", color = EmbyDesign.colors.textMuted,
+                        style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text(state.pendingFolderUri.orEmpty(), color = EmbyDesign.colors.textPrimary,
+                        style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = state.pendingFolderName,
+                        onValueChange = { state.updatePendingFolderName(it) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Folder display name") },
+                        enabled = !state.busy,
+                        singleLine = true
+                    )
+                    if (state.pendingFolderError.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(state.pendingFolderError, color = EmbyDesign.colors.error,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !state.busy && state.pendingFolderName.trim().isNotEmpty(),
+                    onClick = { scope.launch { state.confirmRegisterPendingFolder() } }
+                ) { Text("Register folder") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !state.busy,
+                    onClick = { state.cancelPendingFolder() }
+                ) { Text("Cancel") }
+            }
+        )
     }
 
     Column(
@@ -457,6 +559,7 @@ private fun ServerDashboardContent(
             state.folders.forEach { folder ->
                 FolderRow(
                     folder = folder,
+                    onRename = { state.beginRenameFolder(folder) },
                     onRemove = { scope.launch { state.removeFolder(folder.id) } }
                 )
             }
@@ -704,7 +807,7 @@ private fun ServerDashboardContent(
 }
 
 @Composable
-private fun FolderRow(folder: RegisteredFolderDto, onRemove: () -> Unit) {
+private fun FolderRow(folder: RegisteredFolderDto, onRename: () -> Unit, onRemove: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -722,6 +825,9 @@ private fun FolderRow(folder: RegisteredFolderDto, onRemove: () -> Unit) {
                 color = if (folder.available) EmbyDesign.colors.textMuted else EmbyDesign.colors.warning,
                 style = MaterialTheme.typography.bodySmall, maxLines = 1
             )
+        }
+        IconButton(onClick = onRename) {
+            Icon(Icons.Rounded.Edit, contentDescription = "Rename folder", tint = EmbyDesign.colors.accent)
         }
         IconButton(onClick = onRemove) {
             Icon(Icons.Rounded.Delete, contentDescription = "Remove folder", tint = EmbyDesign.colors.error)

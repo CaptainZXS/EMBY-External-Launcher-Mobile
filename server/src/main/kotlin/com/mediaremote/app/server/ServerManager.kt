@@ -29,30 +29,38 @@ class ServerManager private constructor(private val appContext: Context) {
     val host = StandaloneServerHost(appContext, config, database, scanner, artwork)
 
     init {
-        // Recovery for installations created by older builds:
-        // 1) server.json may have been written one directory too deep
-        //    (<files>/server/server/server.json) by the old host path helper;
-        // 2) or an administrator exists in SQLite while server.json was never
-        //    persisted. In both cases reconnect to the existing server instead
-        //    of offering to create a duplicate one.
-        if (!config.initialized) {
-            val legacyConfigFile = File(serverDir, "server/server.json")
-            if (legacyConfigFile.exists()) {
-                val legacy = ServerConfigStore.load(legacyConfigFile)
-                if (legacy.initialized) {
-                    config.serverId = legacy.serverId
-                    config.serverName = legacy.serverName
-                    config.port = legacy.port
-                    config.localNetworkOnly = legacy.localNetworkOnly
-                    config.apiVersion = legacy.apiVersion
-                    config.version = legacy.version
-                    config.platform = legacy.platform
-                    config.initialized = true
-                    ServerConfigStore.save(configFile, config)
-                }
+        recoverConfigurationIfNeeded()
+    }
+
+    /**
+     * Recovery for installations created by older builds or interrupted
+     * initialization:
+     * 1) server.json may have been written one directory too deep
+     *    (<files>/server/server/server.json) by the old host path helper;
+     * 2) or an administrator exists in SQLite while server.json was never
+     *    persisted. In both cases reconnect to the existing server instead
+     *    of offering to create a duplicate one.
+     */
+    @Synchronized
+    private fun recoverConfigurationIfNeeded() {
+        if (config.initialized) return
+        val legacyConfigFile = File(serverDir, "server/server.json")
+        if (legacyConfigFile.exists()) {
+            val legacy = ServerConfigStore.load(legacyConfigFile)
+            if (legacy.initialized) {
+                config.serverId = legacy.serverId
+                config.serverName = legacy.serverName
+                config.port = legacy.port
+                config.localNetworkOnly = legacy.localNetworkOnly
+                config.apiVersion = legacy.apiVersion
+                config.version = legacy.version
+                config.platform = legacy.platform
+                config.initialized = true
+                ServerConfigStore.save(configFile, config)
+                return
             }
         }
-        if (!config.initialized && database.countUsers() > 0) {
+        if (database.countUsers() > 0) {
             config.serverId = config.serverId.ifBlank {
                 database.getState("serverId")?.takeIf { it.isNotBlank() } ?: ServerCrypto.newId()
             }
@@ -83,6 +91,7 @@ class ServerManager private constructor(private val appContext: Context) {
         if (!artworkDir.exists() && !artworkDir.mkdirs())
             throw IllegalStateException("Could not create artwork directory: ${artworkDir.absolutePath}")
         database.verifySchema()
+        recoverConfigurationIfNeeded()
         return serverDir.absolutePath
     }
 

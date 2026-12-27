@@ -462,7 +462,12 @@ fun LauncherRoot(launcher: LauncherViewModel = viewModel()) {
                         is SessionState.NoSession, is SessionState.Expired -> {
                             if (showServerSetup) {
                                 com.mediaremote.app.server.ui.ServerSetupFlow(
-                                    onClose = { showServerSetup = false }
+                                    onClose = { showServerSetup = false },
+                                    onConnectLocalClient = { baseUrl, username, password ->
+                                        launcher.connectLocalStandaloneServerForSetup(
+                                            baseUrl, username, password
+                                        )
+                                    }
                                 )
                             } else {
                                 AuthScreen(

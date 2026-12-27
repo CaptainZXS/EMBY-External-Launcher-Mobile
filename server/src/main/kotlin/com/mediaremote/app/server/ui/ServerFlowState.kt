@@ -19,6 +19,7 @@ import com.mediaremote.app.server.LibraryDto
 import com.mediaremote.app.server.LibraryListDto
 import com.mediaremote.app.server.LibraryRequest
 import com.mediaremote.app.server.RegisteredFolderDto
+import com.mediaremote.app.server.SafFolderStore
 import com.mediaremote.app.server.ScanIdDto
 import com.mediaremote.app.server.ScanIdsDto
 import com.mediaremote.app.server.ScanListDto
@@ -52,7 +53,9 @@ data class SetupProgressStep(
  */
 class ServerFlowState(val manager: ServerManager) {
     // ------------------------------------------------------------ Stage One
-    var serverName by mutableStateOf(if (manager.config.initialized) manager.config.serverName else "My Media Server")
+    private val serverName: String
+        get() = if (manager.config.initialized && manager.config.serverName.isNotBlank())
+            manager.config.serverName else "My Media Server"
     var username by mutableStateOf("")
     var password by mutableStateOf("")
     var confirmPassword by mutableStateOf("")
@@ -74,6 +77,17 @@ class ServerFlowState(val manager: ServerManager) {
     var itemCounts by mutableStateOf<Map<String, Int>>(emptyMap())
     var artworkSummary by mutableStateOf(ArtworkSummaryDto())
     var artworkJobs by mutableStateOf<List<ArtworkJobDto>>(emptyList())
+
+    // Pending folder selection (review + optional rename before registration)
+    var pendingFolderUri by mutableStateOf<String?>(null)
+    var pendingFolderName by mutableStateOf("")
+    var pendingFolderError by mutableStateOf("")
+    val hasPendingFolder: Boolean get() = !pendingFolderUri.isNullOrBlank()
+
+    // Existing folder rename
+    var renamingFolderId by mutableStateOf<String?>(null)
+    var renamingFolderName by mutableStateOf("")
+    var renameFolderError by mutableStateOf("")
 
     // Library editor (create or edit)
     var editingLibraryId by mutableStateOf<String?>(null)
@@ -103,7 +117,8 @@ class ServerFlowState(val manager: ServerManager) {
             SetupProgressStep("Initialize SQLite database and required tables"),
             SetupProgressStep("Create administrator account and server configuration"),
             SetupProgressStep("Start independent server engine"),
-            SetupProgressStep("Verify server startup")
+            SetupProgressStep("Verify server startup"),
+            SetupProgressStep("Register server connection and activate it in the app")
         )
     }
 
@@ -122,8 +137,16 @@ class ServerFlowState(val manager: ServerManager) {
         }
     }
 
-    /** Stage One: create and initialize a brand-new standalone server. */
-    suspend fun initialize(context: Context): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * Stage One: create and initialize a brand-new standalone server, verify it
+     * is listening, then register/sign in to it as the active application server.
+     * [connectClient] returns null on success or a user-facing error message.
+     */
+    suspend fun initialize(
+        context: Context,
+        connectClient: suspend (baseUrl: String, username: String, password: String) -> String? =
+            { _, _, _ -> null }
+    ): Boolean = withContext(Dispatchers.IO) {
         if (busy) return@withContext false
         error = ""
         status = ""
@@ -181,6 +204,16 @@ class ServerFlowState(val manager: ServerManager) {
             if (me.username.isBlank()) throw IllegalStateException("Server did not return the administrator identity.")
             refresh()
             stepDone(step, "Verified as ${me.username}")
+
+            // 7. Register the new server in the app's saved-server list, set it
+            // active and sign in through the existing Emby-compatible client.
+            step = 6
+            stepActive(step, "Signing in and activating the new server in the app…")
+            val connectError = connectClient(manager.baseUrl, user, password)
+            if (!connectError.isNullOrBlank()) {
+                throw IllegalStateException("Server is running, but app sign-in failed: $connectError")
+            }
+            stepDone(step, "Active server: ${manager.baseUrl}")
 
             initialized = true
             isRunning = manager.isRunning
@@ -256,20 +289,108 @@ class ServerFlowState(val manager: ServerManager) {
 
     // --------------------------------------------------------- folder actions
 
-    suspend fun registerFolder(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
+    /** Step 1 after SAF picker: persist permission and resolve a display name. */
+    suspend fun prepareFolderSelection(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
         error = ""
+        pendingFolderError = ""
         try {
             context.contentResolver.takePersistableUriPermission(
                 uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
+            if (!SafFolderStore.hasPermission(context, uri)) {
+                throw SecurityException("Persistent access to the selected folder was not granted.")
+            }
+            val resolved = SafFolderStore.displayName(context, uri).trim()
+            val fallback = Uri.decode(uri.lastPathSegment ?: "").substringAfter(':')
+                .trim('/').trim().ifBlank { "Media folder" }
+            pendingFolderUri = uri.toString()
+            pendingFolderName = resolved.ifBlank { fallback }
+            true
+        } catch (ex: Exception) {
+            pendingFolderUri = null
+            pendingFolderName = ""
+            error = "Could not access the selected folder: ${ex.message ?: "permission was not granted."}"
+            false
+        }
+    }
+
+    fun updatePendingFolderName(value: String) {
+        pendingFolderName = value.take(100)
+        pendingFolderError = ""
+    }
+
+    fun cancelPendingFolder() {
+        pendingFolderUri = null
+        pendingFolderName = ""
+        pendingFolderError = ""
+    }
+
+    /** Step 2: register the reviewed folder with its display name. */
+    suspend fun confirmRegisterPendingFolder() = withContext(Dispatchers.IO) {
+        val uri = pendingFolderUri ?: return@withContext
+        val name = pendingFolderName.trim()
+        if (name.isEmpty()) {
+            pendingFolderError = "Enter a folder display name."
+            return@withContext
+        }
+        error = ""
+        pendingFolderError = ""
+        busy = true
+        try {
             val created = manager.postTyped<RegisteredFolderDto>(
-                "/api/v1/folders", FolderRequest("", uri.toString(), "saf"), token
+                "/api/v1/folders", FolderRequest(name, uri, "saf"), token
             )
             editorFolderIds = editorFolderIds + created.id
+            pendingFolderUri = null
+            pendingFolderName = ""
             status = "Registered folder '${created.name}'."
             refresh()
         } catch (ex: Exception) {
-            error = ex.message ?: "Could not register that folder."
+            pendingFolderError = ex.message ?: "Could not register that folder."
+            error = pendingFolderError
+        } finally {
+            busy = false
+        }
+    }
+
+    fun beginRenameFolder(folder: RegisteredFolderDto) {
+        renamingFolderId = folder.id
+        renamingFolderName = folder.name
+        renameFolderError = ""
+    }
+
+    fun updateRenameFolderName(value: String) {
+        renamingFolderName = value.take(100)
+        renameFolderError = ""
+    }
+
+    fun cancelRenameFolder() {
+        renamingFolderId = null
+        renamingFolderName = ""
+        renameFolderError = ""
+    }
+
+    suspend fun confirmRenameFolder() = withContext(Dispatchers.IO) {
+        val id = renamingFolderId ?: return@withContext
+        val name = renamingFolderName.trim()
+        if (name.isEmpty()) {
+            renameFolderError = "Enter a folder display name."
+            return@withContext
+        }
+        busy = true
+        try {
+            val updated = manager.request(
+                "PUT", "/api/v1/folders/$id",
+                FolderRequest(name = name, reference = "", kind = ""),
+                token, RegisteredFolderDto::class.java
+            )
+            cancelRenameFolder()
+            status = "Folder renamed to '${updated.name}'."
+            refresh()
+        } catch (ex: Exception) {
+            renameFolderError = ex.message ?: "Could not rename folder."
+        } finally {
+            busy = false
         }
     }
 
@@ -396,12 +517,19 @@ class ServerFlowState(val manager: ServerManager) {
         error = ""
         busy = true
         try {
-            if (start) ServerForegroundService.start(context) else ServerForegroundService.stop(context)
-            delay(400)
+            if (start) {
+                ServerForegroundService.start(context)
+                manager.start()
+            } else {
+                manager.stop()
+                ServerForegroundService.stop(context)
+            }
+            delay(250)
             isRunning = manager.isRunning
             if (isRunning) refresh()
         } catch (ex: Exception) {
             error = ex.message ?: "Could not change server state."
+            isRunning = manager.isRunning
         } finally {
             busy = false
         }
@@ -411,15 +539,16 @@ class ServerFlowState(val manager: ServerManager) {
         error = ""
         busy = true
         try {
+            manager.stop()
             ServerForegroundService.stop(context)
             delay(300)
             ServerForegroundService.start(context)
-            delay(400)
             manager.start()
             isRunning = manager.isRunning
             refresh()
         } catch (ex: Exception) {
             error = ex.message ?: "Could not restart server."
+            isRunning = manager.isRunning
         } finally {
             busy = false
         }

@@ -306,17 +306,33 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
      * session store, restore/reconnect and logout machinery.
      */
     fun connectLocalStandaloneServer(baseUrl: String, username: String, password: String) {
-        com.mediaremote.app.server.ServerForegroundService.start(getApplication())
         viewModelScope.launch {
-            _auth.value = _auth.value.copy(busy = true, error = "")
-            when (val result = repository.login(baseUrl, username, password, remember = true)) {
-                is ApiResult.Success -> {
-                    _auth.value = AuthUiState(rememberMe = true)
-                    shortsRepository.onSessionActive()
-                }
-                is ApiResult.Error -> {
-                    _auth.value = _auth.value.copy(busy = false, error = result.message)
-                }
+            connectLocalStandaloneServerForSetup(baseUrl, username, password)
+        }
+    }
+
+    /**
+     * Signs the application client in to a newly created local standalone
+     * server (through the existing Emby-compatible adapter), saving it in the
+     * encrypted profile store, setting it active and refreshing server-scoped
+     * caches. Returns null on success or a user-facing error message.
+     */
+    suspend fun connectLocalStandaloneServerForSetup(
+        baseUrl: String,
+        username: String,
+        password: String
+    ): String? {
+        com.mediaremote.app.server.ServerForegroundService.start(getApplication())
+        _auth.value = _auth.value.copy(busy = true, error = "")
+        return when (val result = repository.login(baseUrl, username, password, remember = true)) {
+            is ApiResult.Success -> {
+                _auth.value = AuthUiState(rememberMe = true)
+                shortsRepository.onSessionActive()
+                null
+            }
+            is ApiResult.Error -> {
+                _auth.value = _auth.value.copy(busy = false, error = result.message)
+                result.message
             }
         }
     }

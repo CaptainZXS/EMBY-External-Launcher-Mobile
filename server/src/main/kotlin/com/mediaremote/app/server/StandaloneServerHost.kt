@@ -35,7 +35,7 @@ class StandaloneServerHost(
         private const val MAX_BODY_BYTES = 1024 * 1024
         private val EMBY_JSON: Gson = GsonBuilder().disableHtmlEscaping().create()
 
-        internal fun extractToken(request: HttpRequest): String {
+        internal fun extractToken(request: HttpRequest, allowQuery: Boolean = false): String {
             val auth = request.header("Authorization")
             if (auth.startsWith("Bearer ", true)) return auth.substring(7).trim()
             if (auth.startsWith("Token ", true)) return auth.substring(6).trim('"', ' ')
@@ -47,7 +47,27 @@ class StandaloneServerHost(
                 val end = rest.indexOf('"')
                 if (end >= 0) return rest.substring(0, end).trim()
             }
+            if (!allowQuery) return ""
             return request.queryValue("token").ifBlank { request.queryValue("api_key") }
+        }
+
+        /**
+         * Query-string credentials are only accepted for media/artwork elements
+         * that browsers and external players cannot attach headers to. All API
+         * and server-management endpoints require an Authorization/X-Emby-Token
+         * header so tokens do not leak through URLs/logs.
+         */
+        internal fun allowsQueryToken(path: String): Boolean {
+            if (path.startsWith("/Videos/") || path.startsWith("/Audio/")) return true
+            if (path.startsWith("/api/v1/items/")) {
+                val parts = path.split('/').filter { it.isNotEmpty() }
+                return parts.size >= 5 && parts[2] == "items" && parts[4] in setOf("stream", "artwork")
+            }
+            if (path.startsWith("/Items/")) {
+                return path.contains("/Images/") || path.endsWith("/Download") ||
+                    path.endsWith("/File") || path.contains("/stream")
+            }
+            return false
         }
     }
 
@@ -68,7 +88,8 @@ class StandaloneServerHost(
     ) {
         fun header(name: String): String = headers.entries.firstOrNull { it.key.equals(name, true) }?.value ?: ""
         fun queryValue(name: String): String = query.entries.firstOrNull { it.key.equals(name, true) }?.value ?: ""
-        fun token(): String = StandaloneServerHost.extractToken(this)
+        fun token(allowQuery: Boolean = false): String =
+            StandaloneServerHost.extractToken(this, allowQuery)
     }
 
     @Synchronized fun start() {
@@ -229,23 +250,33 @@ class StandaloneServerHost(
         value
     }
 
-    private fun extractToken(request: HttpRequest): String {
-        val auth = request.header("Authorization")
-        if (auth.startsWith("Bearer ", true)) return auth.substring(7).trim()
-        if (auth.startsWith("Token ", true)) return auth.substring(6).trim('"', ' ')
-        request.header("X-Emby-Token").takeIf { it.isNotBlank() }?.let { return it.trim() }
-        val embyAuth = request.header("X-Emby-Authorization")
-        val marker = embyAuth.indexOf("Token=\"", ignoreCase = true)
-        if (marker >= 0) {
-            val rest = embyAuth.substring(marker + 7)
-            val end = rest.indexOf('"')
-            if (end >= 0) return rest.substring(0, end).trim()
-        }
-        return request.queryValue("token")
+    private val loginFailures = java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<Long>>()
+    private val initLock = Any()
+
+    @Synchronized
+    private fun isLoginRateLimited(key: String): Boolean {
+        val now = System.currentTimeMillis()
+        val attempts = loginFailures[key] ?: return false
+        while (attempts.isNotEmpty() && now - attempts.first() > 60_000L) attempts.removeFirst()
+        return attempts.size >= 10
     }
 
-    private fun authorize(request: HttpRequest): UserDto? {
-        val token = request.token()
+    @Synchronized
+    private fun recordLoginFailure(key: String) {
+        val now = System.currentTimeMillis()
+        val attempts = loginFailures.getOrPut(key) { ArrayDeque() }
+        while (attempts.isNotEmpty() && now - attempts.first() > 60_000L) attempts.removeFirst()
+        attempts.addLast(now)
+        if (loginFailures.size > 512) loginFailures.clear()
+    }
+
+    @Synchronized
+    private fun clearLoginFailures(key: String) {
+        loginFailures.remove(key)
+    }
+
+    private fun authorize(request: HttpRequest, path: String): UserDto? {
+        val token = request.token(allowQuery = allowsQueryToken(path))
         if (token.isBlank()) return null
         return db.validateToken(ServerCrypto.sha256Base64Url(token))
     }
@@ -295,7 +326,7 @@ class StandaloneServerHost(
                     writeHeaders(output, 204, emptyMap())
                 }
                 else -> {
-                    val user = authorize(request)
+                    val user = authorize(request, path)
                         ?: return writeError(output, method, 401, "UNAUTHORIZED", "A valid bearer token is required.")
                     if (path.startsWith("/System/") || path.startsWith("/Users/") ||
                         path.startsWith("/Items/") || path.startsWith("/Videos/") ||
@@ -317,7 +348,7 @@ class StandaloneServerHost(
         }
     }
 
-    private fun handleInitialize(output: OutputStream, request: HttpRequest) {
+    private fun handleInitialize(output: OutputStream, request: HttpRequest) = synchronized(initLock) {
         if (db.countUsers() > 0 || config.initialized)
             return writeError(output, request.method, 409, "SERVER_ALREADY_INITIALIZED",
                 "This server has already been initialized.")
@@ -353,19 +384,33 @@ class StandaloneServerHost(
 
     private fun handleApiLogin(output: OutputStream, request: HttpRequest) {
         val body = readBody(request, LoginRequest(), LoginRequest::class.java)
+        val key = body.username.trim().lowercase()
+        if (isLoginRateLimited(key))
+            return writeError(output, request.method, 429, "TOO_MANY_REQUESTS",
+                "Too many failed sign-in attempts. Try again later.")
         val user = db.findUser(body.username.trim())
         val hash = user?.let { db.getPasswordHash(it.username) }
-        if (user == null || hash == null || !ServerCrypto.verifyPassword(body.password, hash))
+        if (user == null || hash == null || !ServerCrypto.verifyPassword(body.password, hash)) {
+            recordLoginFailure(key)
             return writeError(output, request.method, 401, "INVALID_CREDENTIALS", "Invalid username or password.")
+        }
+        clearLoginFailures(key)
         writeJson(output, request.method, 200, AuthResponseDto(issueToken(user.id), user, serverInfo()))
     }
 
     private fun handleEmbyLogin(output: OutputStream, request: HttpRequest) {
         val body = readBody(request, EmbyLoginRequest(), EmbyLoginRequest::class.java)
+        val key = body.Username.trim().lowercase()
+        if (isLoginRateLimited(key))
+            return writeError(output, request.method, 429, "TOO_MANY_REQUESTS",
+                "Too many failed sign-in attempts. Try again later.")
         val user = db.findUser(body.Username.trim())
         val hash = user?.let { db.getPasswordHash(it.username) }
-        if (user == null || hash == null || !ServerCrypto.verifyPassword(body.Pw, hash))
+        if (user == null || hash == null || !ServerCrypto.verifyPassword(body.Pw, hash)) {
+            recordLoginFailure(key)
             return writeError(output, request.method, 401, "INVALID_CREDENTIALS", "Invalid username or password.")
+        }
+        clearLoginFailures(key)
         val obj = linkedMapOf<String, Any?>(
             "User" to embyUser(user),
             "AccessToken" to issueToken(user.id),
@@ -410,15 +455,31 @@ class StandaloneServerHost(
             s.size == 1 && method == "GET" -> writeJson(output, method, 200, FoldersResponseDto(db.getFolders()))
             s.size == 1 && method == "POST" -> {
                 val body = readBody(request, FolderRequest(), FolderRequest::class.java)
-                if (body.name.isBlank() || body.reference.isBlank())
-                    throw ServerException(400, "BAD_REQUEST", "Folder name and reference are required.")
+                if (body.reference.isBlank())
+                    throw ServerException(400, "BAD_REQUEST", "Folder reference is required.")
+                if (body.kind != "saf")
+                    throw ServerException(400, "BAD_REQUEST", "Android folders require kind 'saf'.")
                 val uri = try { Uri.parse(body.reference) } catch (_: Exception) {
                     throw ServerException(400, "BAD_REQUEST", "Invalid SAF tree URI.")
                 }
-                if (body.kind != "saf" || !SafFolderStore.hasPermission(context, uri))
+                if (uri.scheme != "content" || !SafFolderStore.hasPermission(context, uri))
                     throw ServerException(400, "BAD_REQUEST", "Persistent SAF read permission is required for this folder.")
-                val name = SafFolderStore.displayName(context, uri)
+                val requestedName = body.name.trim()
+                val derivedName = SafFolderStore.displayName(context, uri)
+                val name = requestedName.ifBlank { derivedName }.ifBlank {
+                    Uri.decode(uri.lastPathSegment ?: "").ifBlank { "Media folder" }
+                }
                 writeJson(output, method, 201, db.addFolder(name, uri.toString(), "saf"))
+            }
+            s.size == 2 && method == "PUT" -> {
+                if (db.getFolder(s[1]) == null) throw ServerException(404, "NOT_FOUND", "Folder not found.")
+                val body = readBody(request, FolderRequest(), FolderRequest::class.java)
+                val name = body.name.trim()
+                if (name.isEmpty() || name.length > 100)
+                    throw ServerException(400, "BAD_REQUEST", "Folder display name is required (1–100 characters).")
+                val updated = db.updateFolderName(s[1], name)
+                    ?: throw ServerException(404, "NOT_FOUND", "Folder not found.")
+                writeJson(output, method, 200, updated)
             }
             s.size == 2 && method == "DELETE" -> {
                 if (db.getFolder(s[1]) == null) throw ServerException(404, "NOT_FOUND", "Folder not found.")
@@ -476,12 +537,12 @@ class StandaloneServerHost(
                 writeHeaders(output, 204, emptyMap())
             }
             s.size == 3 && s[2] == "scan" && method == "POST" ->
-                writeJson(output, method, 202, ScanIdDto(scanner.startScan(s[1]).scanId))
+                writeJson(output, method, 202, scanner.startScan(s[1]))
             s.size == 3 && s[2] == "items" && method == "GET" ->
                 writeJson(output, method, 200, queryItems(request, s[1]))
             s.size == 3 && s[2] == "artwork" && method == "POST" -> {
                 val body = readBody(request, ArtworkRequest(), ArtworkRequest::class.java)
-                writeJson(output, method, 202, ArtworkJobIdDto(artwork.startLibraryJob(s[1], body.variant).jobId))
+                writeJson(output, method, 202, artwork.startLibraryJob(s[1], body.variant))
             }
             else -> throw ServerException(404, "NOT_FOUND", "Library endpoint not found.")
         }
@@ -524,7 +585,7 @@ class StandaloneServerHost(
                     }
                     s.size == 3 && s[2] == "artwork" && method == "POST" -> {
                         val body = readBody(request, ArtworkRequest(), ArtworkRequest::class.java)
-                        writeJson(output, method, 202, ArtworkJobIdDto(artwork.startItemJob(item.id, body.variant).jobId))
+                        writeJson(output, method, 202, artwork.startItemJob(item.id, body.variant))
                     }
                     else -> throw ServerException(404, "NOT_FOUND", "Item endpoint not found.")
                 }
@@ -858,6 +919,7 @@ class StandaloneServerHost(
         206 -> "Partial Content"; 400 -> "Bad Request"; 401 -> "Unauthorized"
         403 -> "Forbidden"; 404 -> "Not Found"; 409 -> "Conflict"
         410 -> "Gone"; 413 -> "Payload Too Large"; 416 -> "Range Not Satisfiable"
+        429 -> "Too Many Requests"
         else -> "Internal Server Error"
     }
 
