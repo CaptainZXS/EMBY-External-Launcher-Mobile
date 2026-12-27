@@ -1,6 +1,6 @@
 # EMBY External Launcher for Android
 
-## Latest Version: 2.0.5 (2026-12-27)
+## Updates — Latest Version: 2.0.5 (2026-12-27)
 
 - **GitHub Release:** [EMBY External Launcher Android 2.0.5](https://github.com/CaptainZXS/EMBY-External-Launcher-Mobile/releases/tag/v2.0.5)
 - **Download:** [Emby.External.Laucher.v2.0.5.apk](https://github.com/CaptainZXS/EMBY-External-Launcher-Mobile/releases/download/v2.0.5/Emby.External.Laucher.v2.0.5.apk)
@@ -13,6 +13,17 @@ and per-profile labels; unified server switching across Home, Libraries, Landsca
 Shorts, Details, Search, playback and artwork; persisted playback progress/favorites/
 Continue Watching via server schema v2; DirectStreamUrl and range streaming; native
 integrated server setup/management UI using existing `EmbyDesign` theme.
+
+## Releases
+
+| Version | Date | Status | Release | APK |
+| --- | --- | --- | --- | --- |
+| **2.0.5** (versionCode 9) | 2026-12-27 | **Latest** | [v2.0.5](https://github.com/CaptainZXS/EMBY-External-Launcher-Mobile/releases/tag/v2.0.5) | [Emby.External.Laucher.v2.0.5.apk](https://github.com/CaptainZXS/EMBY-External-Launcher-Mobile/releases/download/v2.0.5/Emby.External.Laucher.v2.0.5.apk) |
+| 2.0.4.1 (versionCode 7) | 2026-12-24 | Historical | [v2.0.0-audit-hardening](https://github.com/CaptainZXS/EMBY-External-Launcher-Mobile/releases/tag/v2.0.0-audit-hardening) | [Emby.External.Laucher.v2.0.4.1.apk](https://github.com/CaptainZXS/EMBY-External-Launcher-Mobile/releases/download/v2.0.0-audit-hardening/Emby.External.Laucher.v2.0.4.1.apk) |
+| 2.0.0 | 2026-12-22 | Historical | [v2.0.0](https://github.com/CaptainZXS/EMBY-External-Launcher-Mobile/releases/tag/v2.0.0) | — |
+
+See [CHANGELOG.md](CHANGELOG.md) for the complete 2.0.5 changes and
+[Release signing](#release-signing) for installation notes regarding the signing certificate.
 
 ## Standalone media server (host from Android)
 
@@ -504,10 +515,16 @@ are generated from that source file (unmodified); adaptive XML uses
   The store/key passwords are stored in the gitignored `keystore.properties`;
   both files are ignored by git and must be backed up securely — losing them
   prevents future releases from updating installed copies.
-- Release APKs carry a **v1 JAR signature (`META-INF/CERT.SF`/`CERT.RSA`, `jarsigner -verify`
-  passed) plus verified APK Signature Scheme v2 and v3** (`apksigner verify --verbose
-  --print-certs`, `zipalign -c` passed). Certificate SHA-256:
-  `65aced22a3a8a60e2539a57e29494f5a1d6730ccad69b921773893b4cd17ed69` (unchanged).
+- **2.0.5 signing note:** the original `65aced22…` workspace keystore was not present in
+  the build environment, so 2.0.5 was signed with a newly generated release keystore using
+  the same alias/DN and conventions. Certificate SHA-256 for 2.0.5:
+  `b55d3ba8be4984fa151bae4353733263d2116cf9ec68623b42e67c0ae61c454b`. Because the signing
+  certificate differs from 2.0.4.1, uninstall the previous installed build before installing
+  2.0.5 (Android does not allow in-place updates across different signing keys). Back up
+  `keystore/` and `keystore.properties` so future 2.0.5+ updates remain compatible.
+- Release APKs carry v1 JAR signature files (`jarsigner -verify` passed) plus verified
+  APK Signature Scheme v2 and v3 (`apksigner verify --verbose --print-certs`, `zipalign -c`
+  passed).
 - Signing configuration (`app/build.gradle.kts`) reads `keystore.properties` (gitignored) or
   environment variables `EMBY_RELEASE_KEYSTORE`, `EMBY_RELEASE_STORE_PASSWORD`,
   `EMBY_RELEASE_KEY_ALIAS`, `EMBY_RELEASE_KEY_PASSWORD`. Copy
