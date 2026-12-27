@@ -17,7 +17,9 @@ class LocalServerDetector(context: Context) {
         val url: String,
         val serverId: String,
         val serverName: String,
-        val version: String
+        val version: String,
+        val isStandalone: Boolean = false,
+        val platform: String = ""
     ) {
         fun toJson(savedServerId: String): JSONObject = JSONObject()
             .put("detected", true)
@@ -26,6 +28,8 @@ class LocalServerDetector(context: Context) {
             .put("serverId", serverId)
             .put("serverName", serverName)
             .put("version", version)
+            .put("isStandalone", isStandalone)
+            .put("platform", platform)
             .put("matchesSavedServer", savedServerId.isNotBlank() && serverId.equals(savedServerId, ignoreCase = true))
     }
 
@@ -42,7 +46,7 @@ class LocalServerDetector(context: Context) {
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("Accept-Encoding", "identity")
                     setRequestProperty("Connection", "close")
-                    setRequestProperty("User-Agent", "EMBY External Launcher Android/4.0.4")
+                    setRequestProperty("User-Agent", "EMBY External Launcher Android/2.0.5")
                 }
                 if (connection.responseCode !in 200..299) continue
                 val body = connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
@@ -50,11 +54,15 @@ class LocalServerDetector(context: Context) {
                 val id = obj.optString("Id").trim()
                 val name = obj.optString("ServerName").ifBlank { obj.optString("Name") }.trim()
                 if (id.isBlank() || name.isBlank()) continue
+                val productName = obj.optString("ProductName")
                 return DetectedServer(
                     url = url,
                     serverId = id,
                     serverName = name,
-                    version = obj.optString("Version")
+                    version = obj.optString("Version"),
+                    isStandalone = productName.contains("Standalone", ignoreCase = true) ||
+                        obj.optString("ServerType").equals("standalone", ignoreCase = true),
+                    platform = obj.optString("Platform")
                 )
             } catch (_: Exception) {
                 // Probe is best effort; try the next local port.
@@ -76,7 +84,7 @@ class LocalServerDetector(context: Context) {
 
     companion object {
         // Default Emby HTTP ports on the same device. Loopback only.
-        private val LOCAL_PORTS = listOf(8096, 8097)
+        private val LOCAL_PORTS = listOf(8098, 8096, 8097)
         private const val CONNECT_TIMEOUT_MS = 700
         private const val READ_TIMEOUT_MS = 1200
     }

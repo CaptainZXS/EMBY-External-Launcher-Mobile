@@ -209,6 +209,37 @@ class EmbySessionStore(context: Context) {
         migrateLegacyIfNeeded()
     }
 
+    private fun isLocalServerSession(serverUrl: String, serverId: String): Boolean {
+        val manager = try { com.mediaremote.app.server.ServerManager.get(appContext) } catch (_: Exception) { return false }
+        if (!manager.config.initialized) return false
+        return serverId == manager.config.serverId ||
+            EmbyUrlUtils.normalizeServerUrl(serverUrl) == EmbyUrlUtils.normalizeServerUrl(manager.baseUrl)
+    }
+
+    private fun isStandaloneSession(serverUrl: String, serverId: String): Boolean {
+        if (isLocalServerSession(serverUrl, serverId)) return true
+        var connection: java.net.HttpURLConnection? = null
+        return try {
+            connection = (java.net.URL(serverUrl.trimEnd('/') + "/System/Info/Public")
+                .openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 1500
+                readTimeout = 1500
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Connection", "close")
+            }
+            if (connection.responseCode !in 200..299) return false
+            val body = connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+            val obj = JSONObject(body)
+            obj.optString("ProductName").contains("Standalone", ignoreCase = true) ||
+                obj.optString("ServerType").equals("standalone", ignoreCase = true)
+        } catch (_: Exception) {
+            false
+        } finally {
+            try { connection?.disconnect() } catch (_: Exception) { }
+        }
+    }
+
     fun profiles(): List<JSONObject> {
         val result = mutableListOf<JSONObject>()
         val list = profilesMutable()
@@ -400,6 +431,8 @@ class EmbySessionStore(context: Context) {
         if (session.accessToken.isBlank() || userId.isBlank()) return false
         val list = profilesMutable()
         val now = System.currentTimeMillis()
+        val localServer = isLocalServerSession(serverUrl, serverId)
+        val standalone = localServer || isStandaloneSession(serverUrl, serverId)
 
         // Find an existing identity before generating a key: profiles saved by
         // older builds use URL-based keys, and a server IP change must reuse
@@ -427,6 +460,8 @@ class EmbySessionStore(context: Context) {
                 existing.put("userName", session.userName)
                 existing.put("lastUsedAt", now)
                 existing.put("lastConnectedAt", now)
+                existing.put("isLocalServer", localServer)
+                existing.put("isStandalone", standalone)
                 break
             }
         }
@@ -440,7 +475,9 @@ class EmbySessionStore(context: Context) {
                 .put("userId", userId)
                 .put("userName", session.userName)
                 .put("lastUsedAt", now)
-                .put("lastConnectedAt", now))
+                .put("lastConnectedAt", now)
+                .put("isLocalServer", localServer)
+                .put("isStandalone", standalone))
         }
         // Keep all other saved users of the same stable Emby server on the new
         // endpoint, without touching their encrypted tokens.

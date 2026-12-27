@@ -73,6 +73,7 @@ import com.mediaremote.app.SessionState
 import com.mediaremote.app.ui.design.BrandMark
 import com.mediaremote.app.ui.design.EmbyGhostButton
 import com.mediaremote.app.ui.design.EmbyPrimaryButton
+import com.mediaremote.app.ui.design.EmbySecondaryButton
 import com.mediaremote.app.ui.theme.GlassLevel
 import com.mediaremote.app.ui.design.GlassSurface
 import com.mediaremote.app.ui.theme.EmbyDesign
@@ -81,6 +82,7 @@ import com.mediaremote.app.ui.theme.EmbyDesign
 fun AuthScreen(
     viewModel: LauncherViewModel,
     onOpenRemote: () -> Unit,
+    onCreateServer: () -> Unit,
     onExportCredentials: () -> Unit = {},
     onImportCredentials: () -> Unit = {}
 ) {
@@ -92,15 +94,13 @@ fun AuthScreen(
         else -> emptyList()
     }
     val expired = sessionState as? SessionState.Expired
-    var showServerSetup by remember { mutableStateOf(false) }
+    var showStandaloneConnect by remember { mutableStateOf(false) }
 
-    if (showServerSetup) {
-        com.mediaremote.app.server.ui.ServerSetupScreen(
-            onCreated = { url, user, pass ->
-                showServerSetup = false
-                viewModel.connectLocalStandaloneServer(url, user, pass)
-            },
-            onCancel = { showServerSetup = false }
+    if (showStandaloneConnect && auth.selectedServer == null) {
+        StandaloneConnectScreen(
+            viewModel = viewModel,
+            onBack = { showStandaloneConnect = false },
+            onServerSelected = { showStandaloneConnect = false }
         )
         return
     }
@@ -152,7 +152,8 @@ fun AuthScreen(
                     onSelectServer = { viewModel.selectServer(it) },
                     onRetryDiscovery = { viewModel.startDiscovery(force = true) },
                     onChooseProfile = { viewModel.chooseProfile(it) },
-                    onCreateServer = { showServerSetup = true }
+                    onCreateServer = onCreateServer,
+                    onConnectStandalone = { showStandaloneConnect = true }
                 )
             } else {
                 SignInContent(
@@ -253,7 +254,8 @@ private fun ServerSelectionContent(
     onSelectServer: (String) -> Unit,
     onRetryDiscovery: () -> Unit,
     onChooseProfile: (EmbyProfile) -> Unit,
-    onCreateServer: () -> Unit
+    onCreateServer: () -> Unit,
+    onConnectStandalone: () -> Unit = {}
 ) {
     var manualUrl by rememberSaveable { mutableStateOf("") }
     val focus = LocalFocusManager.current
@@ -348,14 +350,23 @@ private fun ServerSelectionContent(
     )
 
     Spacer(Modifier.height(16.dp))
-    EmbyPrimaryButton(
-        text = "Create New Server",
-        onClick = onCreateServer,
-        enabled = !auth.busy,
-        modifier = Modifier.fillMaxWidth()
-    )
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        EmbyPrimaryButton(
+            text = "Create New Server",
+            onClick = onCreateServer,
+            enabled = !auth.busy,
+            modifier = Modifier.weight(1f)
+        )
+        EmbySecondaryButton(
+            text = "Connect Standalone Server",
+            onClick = onConnectStandalone,
+            enabled = !auth.busy,
+            modifier = Modifier.weight(1f)
+        )
+    }
     Text(
-        text = "Host a standalone media server directly on this device.",
+        text = "Create a server on this device, or connect to an existing standalone media server on your network. " +
+            "Manual Emby server connection remains available above.",
         style = MaterialTheme.typography.bodySmall,
         color = EmbyDesign.colors.textMuted
     )
@@ -406,7 +417,7 @@ private fun SignInContent(
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            text = "Sign in to Emby",
+            text = "Sign in to ${server.serverTypeLabel}",
             style = MaterialTheme.typography.headlineSmall,
             color = EmbyDesign.colors.textPrimary,
             modifier = Modifier.weight(1f)

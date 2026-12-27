@@ -30,7 +30,10 @@ data class AuthUiState(
     val prefillUsername: String = "",
     val rememberMe: Boolean = true,
     val error: String = "",
-    val notice: String = ""
+    val notice: String = "",
+    val standaloneServers: List<EmbyServerInfo> = emptyList(),
+    val standaloneScanning: Boolean = false,
+    val standaloneMessage: String = ""
 )
 
 class LauncherViewModel(application: Application) : AndroidViewModel(application) {
@@ -40,6 +43,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val preferences = app.container.preferences
 
     val sessionState: StateFlow<SessionState> = repository.sessionState
+
+    val hasLocalServerSession: Boolean
+        get() = app.container.sessionStore.profiles()
+            .any { it.optBoolean("isLocalServer", false) && it.optBoolean("hasSession", false) }
+    val hasEmbyServerSession: Boolean
+        get() = app.container.sessionStore.profiles()
+            .any { !it.optBoolean("isLocalServer", false) && it.optBoolean("hasSession", false) }
 
     /** Persisted Shorts settings; drives navigation visibility without waiting for Settings. */
     val shortsSettings: StateFlow<ShortsSettings> = preferences.shortsSettings
@@ -56,6 +66,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var rememberedRestoreAttempted = false
 
     init {
+        // If the standalone local server is configured, start it in the
+        // foreground service and prefer its saved session so app launch opens
+        // Home directly, skipping the startup connection wizard.
+        val manager = com.mediaremote.app.server.ServerManager.get(getApplication())
+        if (manager.config.initialized) {
+            com.mediaremote.app.server.ServerForegroundService.start(getApplication())
+            val local = app.container.sessionStore.profiles()
+                .firstOrNull { it.optBoolean("isLocalServer", false) && it.optBoolean("hasSession", false) }
+            if (local != null) app.container.sessionStore.switchProfile(local.optString("key"))
+        }
         restore()
         observeNetwork()
     }
@@ -145,6 +165,43 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 _auth.value = _auth.value.copy(
                     discovering = false,
                     discoveryMessage = "Automatic discovery is unavailable. Enter the server address below."
+                )
+            }
+        }
+    }
+
+    /**
+     * Discover standalone media servers on this device and the local network:
+     * loopback port 8098, UDP Emby-compatible discovery (standalone servers
+     * answer the documented 7359 probe) and any already discovered endpoints.
+     */
+    fun discoverStandaloneServers() {
+        if (_auth.value.standaloneScanning) return
+        _auth.value = _auth.value.copy(standaloneScanning = true, standaloneMessage = "", error = "")
+        viewModelScope.launch {
+            val found = LinkedHashMap<String, EmbyServerInfo>()
+            try {
+                val candidates = LinkedHashSet<String>()
+                candidates.add("http://127.0.0.1:8098")
+                try { repository.discoverServers(force = true).forEach { candidates.add(it.url) } } catch (_: Exception) { }
+                try { app.container.localServerDetector.detect()?.let { candidates.add(it.url) } } catch (_: Exception) { }
+                for (url in candidates) {
+                    when (val probe = repository.probeServer(url)) {
+                        is ApiResult.Success -> if (probe.value.isStandalone) found[probe.value.url] = probe.value
+                        is ApiResult.Error -> Unit
+                    }
+                }
+                _auth.value = _auth.value.copy(
+                    standaloneScanning = false,
+                    standaloneServers = found.values.toList(),
+                    standaloneMessage = if (found.isEmpty()) {
+                        "No standalone server found. Make sure it is running on this device or the local network, or enter its address."
+                    } else ""
+                )
+            } catch (_: Exception) {
+                _auth.value = _auth.value.copy(
+                    standaloneScanning = false,
+                    standaloneMessage = "Discovery failed. Enter the server address manually."
                 )
             }
         }
@@ -262,6 +319,34 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+    }
+
+    fun switchToLocalServer() {
+        val manager = com.mediaremote.app.server.ServerManager.get(getApplication())
+        if (!manager.config.initialized) return
+        com.mediaremote.app.server.ServerForegroundService.start(getApplication())
+        val local = app.container.sessionStore.profiles()
+            .firstOrNull { it.optBoolean("isLocalServer", false) && it.optBoolean("hasSession", false) }
+        if (local != null) {
+            app.container.sessionStore.switchProfile(local.optString("key"))
+            retrySession()
+        } else {
+            _auth.value = _auth.value.copy(
+                selectedServer = com.mediaremote.app.EmbyServerInfo(
+                    id = manager.config.serverId, name = manager.config.serverName,
+                    url = manager.baseUrl, version = manager.config.version
+                ),
+                error = "Sign in to your local server to connect Home and Libraries."
+            )
+        }
+    }
+
+    fun switchToEmbyServer() {
+        val emby = app.container.sessionStore.profiles()
+            .firstOrNull { !it.optBoolean("isLocalServer", false) && it.optBoolean("hasSession", false) }
+        if (emby == null) return
+        app.container.sessionStore.switchProfile(emby.optString("key"))
+        retrySession()
     }
 
     fun clearAuthMessage() {

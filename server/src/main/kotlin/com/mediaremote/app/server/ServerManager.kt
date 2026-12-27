@@ -31,9 +31,26 @@ class ServerManager private constructor(private val appContext: Context) {
     val baseUrl: String get() = host.baseUrl
     val isRunning: Boolean get() = host.isRunning
     val info: ServerInfoDto get() = config.toDto().apply { lanAddresses = NetworkGuard.lanAddresses(host.port) }
+    /** In-memory-only admin token for the integrated management UI. */
+    var localAdminToken: String = ""
+        private set
 
     fun start() {
         if (!host.isRunning) host.start()
+        if (config.initialized) ensureLocalAdminToken()
+    }
+
+    fun ensureLocalAdminToken(): String {
+        if (localAdminToken.isNotBlank() &&
+            database.validateToken(ServerCrypto.sha256Base64Url(localAdminToken)) != null
+        ) return localAdminToken
+        val token = ServerCrypto.newToken()
+        database.issueLocalAdminToken(
+            ServerCrypto.sha256Base64Url(token),
+            System.currentTimeMillis() + 24L * 3600 * 1000
+        )
+        localAdminToken = token
+        return token
     }
 
     fun stop() = host.stop()

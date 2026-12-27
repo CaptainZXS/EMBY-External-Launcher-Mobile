@@ -13,7 +13,20 @@ class ServerDatabase(context: Context, path: String) :
     SQLiteOpenHelper(context, path, null, SCHEMA_VERSION) {
 
     companion object {
-        const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION = 2
+
+        const val MIGRATION_V2 = """
+CREATE TABLE IF NOT EXISTS user_item_data (
+    user_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    played INTEGER NOT NULL DEFAULT 0,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    position_seconds REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_item_data_item ON user_item_data(item_id);
+"""
 
         const val MIGRATION_V1 = """
 CREATE TABLE IF NOT EXISTS server_state (
@@ -140,6 +153,8 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
         db.execSQL("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
         db.execSQL(MIGRATION_V1)
         db.execSQL("INSERT INTO schema_version(version, applied_at) VALUES(1, ?)", arrayOf(utcNow()))
+        db.execSQL(MIGRATION_V2)
+        db.execSQL("INSERT INTO schema_version(version, applied_at) VALUES(2, ?)", arrayOf(utcNow()))
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -147,6 +162,7 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
         for (v in (oldVersion + 1)..newVersion) {
             when (v) {
                 1 -> db.execSQL(MIGRATION_V1)
+                2 -> db.execSQL(MIGRATION_V2)
                 else -> throw IllegalStateException("Unknown migration $v")
             }
             db.execSQL("INSERT INTO schema_version(version, applied_at) VALUES(?, ?)", arrayOf(v, utcNow()))
@@ -203,6 +219,15 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
 
     fun countUsers(): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM users", null)
         .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    /** Issues an in-process-only admin token for the integrated control panel. */
+    fun issueLocalAdminToken(tokenHash: String, expiresAtEpochMs: Long): String {
+        val adminId = readableDatabase.rawQuery(
+            "SELECT id FROM users WHERE is_admin = 1 ORDER BY created_at LIMIT 1", null
+        ).use { c -> if (c.moveToFirst()) str(c, "id") else throw IllegalStateException("No administrator account exists.") }
+        addToken(tokenHash, adminId, expiresAtEpochMs)
+        return adminId
+    }
 
     fun addToken(tokenHash: String, userId: String, expiresAtEpochMs: Long) {
         writableDatabase.execSQL(
@@ -421,6 +446,28 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
         ).use { readMediaItems(it) }
     }
 
+    fun getLatestMediaItems(libraryId: String?, limit: Int): List<MediaItemDto> {
+        val sql = "$mediaSelect" + (if (libraryId == null) "" else " WHERE m.library_id = ?") +
+            " ORDER BY m.indexed_at DESC LIMIT ?"
+        val args = if (libraryId == null) arrayOf(limit.coerceIn(1, 500).toString())
+        else arrayOf(libraryId, limit.coerceIn(1, 500).toString())
+        return readableDatabase.rawQuery(sql, args).use { readMediaItems(it) }
+    }
+
+    fun getResumeItems(userId: String, mediaType: String?, limit: Int): List<Pair<MediaItemDto, UserItemDataDto>> {
+        val sql = """SELECT m.id FROM user_item_data d JOIN media_items m ON m.id = d.item_id
+            WHERE d.user_id = ? AND d.position_seconds > 1 AND d.played = 0""" +
+            (if (mediaType == null) "" else " AND m.media_type = ?") +
+            " ORDER BY d.updated_at DESC LIMIT ?"
+        val args = if (mediaType == null) arrayOf(userId, limit.coerceIn(1, 100).toString())
+        else arrayOf(userId, mediaType, limit.coerceIn(1, 100).toString())
+        val ids = mutableListOf<String>()
+        readableDatabase.rawQuery(sql, args).use { c -> while (c.moveToNext()) ids.add(str(c, "id")) }
+        return ids.mapNotNull { id -> dbItem(id)?.let { it to getUserItemData(userId, id) } }
+    }
+
+    private fun dbItem(id: String): MediaItemDto? = getMediaItem(id)
+
     fun countMediaItems(libraryId: String? = null): Int {
         val sql = if (libraryId.isNullOrBlank()) "SELECT COUNT(*) FROM media_items"
         else "SELECT COUNT(*) FROM media_items WHERE library_id = ?"
@@ -479,6 +526,63 @@ CREATE TABLE IF NOT EXISTS artwork_jobs (
             }
             writableDatabase.setTransactionSuccessful()
         } finally { writableDatabase.endTransaction() }
+    }
+
+    // ---------------------------------------------------------- user item data
+
+    fun getUserItemData(userId: String, itemId: String): UserItemDataDto = readableDatabase.rawQuery(
+        "SELECT item_id, played, favorite, position_seconds, updated_at FROM user_item_data WHERE user_id = ? AND item_id = ?",
+        arrayOf(userId, itemId)
+    ).use { c ->
+        if (c.moveToFirst()) UserItemDataDto(
+            itemId = str(c, "item_id"),
+            played = c.getInt(c.getColumnIndexOrThrow("played")) != 0,
+            favorite = c.getInt(c.getColumnIndexOrThrow("favorite")) != 0,
+            positionSeconds = c.getDouble(c.getColumnIndexOrThrow("position_seconds")),
+            updatedAt = str(c, "updated_at")
+        ) else UserItemDataDto(itemId = itemId)
+    }
+
+    fun getUserItemDataMap(userId: String): Map<String, UserItemDataDto> {
+        val map = HashMap<String, UserItemDataDto>()
+        readableDatabase.rawQuery(
+            "SELECT item_id, played, favorite, position_seconds, updated_at FROM user_item_data WHERE user_id = ?",
+            arrayOf(userId)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val data = UserItemDataDto(
+                    itemId = str(c, "item_id"),
+                    played = c.getInt(c.getColumnIndexOrThrow("played")) != 0,
+                    favorite = c.getInt(c.getColumnIndexOrThrow("favorite")) != 0,
+                    positionSeconds = c.getDouble(c.getColumnIndexOrThrow("position_seconds")),
+                    updatedAt = str(c, "updated_at")
+                )
+                map[data.itemId] = data
+            }
+        }
+        return map
+    }
+
+    @Synchronized fun upsertUserItemData(
+        userId: String,
+        itemId: String,
+        positionSeconds: Double? = null,
+        played: Boolean? = null,
+        favorite: Boolean? = null
+    ): UserItemDataDto {
+        val current = getUserItemData(userId, itemId)
+        positionSeconds?.let { current.positionSeconds = it.coerceAtLeast(0.0) }
+        played?.let { current.played = it; if (it) current.positionSeconds = 0.0 }
+        favorite?.let { current.favorite = it }
+        current.updatedAt = utcNow()
+        writableDatabase.execSQL(
+            """INSERT INTO user_item_data(user_id, item_id, played, favorite, position_seconds, updated_at)
+               VALUES(?,?,?,?,?,?)
+               ON CONFLICT(user_id, item_id) DO UPDATE SET played=excluded.played, favorite=excluded.favorite,
+                position_seconds=excluded.position_seconds, updated_at=excluded.updated_at""",
+            arrayOf(userId, itemId, boolInt(current.played), boolInt(current.favorite), current.positionSeconds, current.updatedAt)
+        )
+        return current
     }
 
     // ---------------------------------------------------------------- artwork

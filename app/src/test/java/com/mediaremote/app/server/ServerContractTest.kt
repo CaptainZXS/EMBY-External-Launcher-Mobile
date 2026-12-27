@@ -90,7 +90,37 @@ class ServerContractTest {
         }
         assertTrue(sql.contains("scan_signature TEXT NOT NULL"))
         assertTrue(sql.contains("password_hash TEXT NOT NULL"))
-        assertEquals(1, ServerDatabase.SCHEMA_VERSION)
+        assertEquals(2, ServerDatabase.SCHEMA_VERSION)
+        assertTrue(ServerDatabase.MIGRATION_V2.contains("CREATE TABLE IF NOT EXISTS user_item_data"))
+        assertTrue(ServerDatabase.MIGRATION_V2.contains("position_seconds REAL NOT NULL DEFAULT 0"))
+    }
+
+    @Test
+    fun serverIdentityDistinguishesStandaloneFromEmby() {
+        val standalone = com.mediaremote.app.EmbyServerInfo.fromJson(org.json.JSONObject()
+            .put("Id", "standalone-id")
+            .put("ServerName", "Standalone")
+            .put("Version", "1.0.0")
+            .put("ProductName", "Standalone Media Server")
+            .put("ServerType", "standalone")
+            .put("Platform", "windows"))
+        assertTrue(standalone != null && standalone.isStandalone && standalone.platform == "windows")
+        assertTrue(standalone!!.serverTypeLabel.contains("Standalone"))
+
+        val emby = com.mediaremote.app.EmbyServerInfo.fromJson(org.json.JSONObject()
+            .put("Id", "emby-id")
+            .put("ServerName", "Home Emby")
+            .put("Version", "4.10.2.0"))
+        assertTrue(emby != null && !emby.isStandalone)
+        assertEquals("Emby Server", emby!!.serverTypeLabel)
+
+        val profile = com.mediaremote.app.EmbyProfile.fromJson(org.json.JSONObject()
+            .put("key", "k").put("serverUrl", "http://192.168.1.5:8098")
+            .put("serverName", "Standalone").put("serverId", "standalone-id")
+            .put("serverVersion", "1.0.0").put("userId", "u").put("userName", "admin")
+            .put("isStandalone", true))
+        assertTrue(profile.isStandalone)
+        assertEquals("Standalone Server", profile.serverTypeLabel)
     }
 
     @Test

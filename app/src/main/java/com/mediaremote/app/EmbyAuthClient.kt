@@ -111,11 +111,18 @@ class EmbyAuthClient(context: Context, private val deviceName: String) {
             return EmbyProbeOutcome(false, null, result.status, "NOT_EMBY",
                 "That address is not an Emby server.")
         }
+        val productName = obj.optString("ProductName")
+        val serverType = obj.optString("ServerType")
+        val standalone = productName.contains("Standalone", ignoreCase = true) ||
+            serverType.equals("standalone", ignoreCase = true)
         val server = JSONObject()
             .put("id", id)
             .put("name", name)
             .put("version", obj.optString("Version"))
             .put("url", baseUrl)
+            .put("productName", productName)
+            .put("isStandalone", standalone)
+            .put("platform", obj.optString("Platform"))
         return EmbyProbeOutcome(true, server, result.status, "", "")
     }
 

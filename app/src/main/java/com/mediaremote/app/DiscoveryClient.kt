@@ -43,6 +43,8 @@ class DiscoveryClient {
         } catch (_: Exception) {
             8096
         }
+        val productName = firstNonEmpty(obj, "ProductName", "productName")
+        val serverType = firstNonEmpty(obj, "ServerType", "serverType")
         val result = JSONObject()
             .put("id", dedupe)
             .put("name", name.ifEmpty { sourceIp })
@@ -50,6 +52,8 @@ class DiscoveryClient {
             .put("host", sourceIp)
             .put("port", portValue)
             .put("address", reported)
+            .put("productName", productName)
+            .put("isStandalone", productName.contains("Standalone", true) || serverType.equals("standalone", true))
         dedupe to result
     }
 

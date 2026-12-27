@@ -28,13 +28,22 @@ data class EmbyServerInfo(
     val id: String,
     val name: String,
     val url: String,
-    val version: String = ""
+    val version: String = "",
+    val isStandalone: Boolean = false,
+    val platform: String = ""
 ) {
+    val serverTypeLabel: String
+        get() = if (isStandalone) {
+            if (platform.equals("android", true)) "Standalone Server (Android)" else "Standalone Server"
+        } else "Emby Server"
+
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
         .put("name", name)
         .put("url", url)
         .put("version", version)
+        .put("isStandalone", isStandalone)
+        .put("platform", platform)
 
     companion object {
         fun fromJson(obj: JSONObject?): EmbyServerInfo? {
@@ -43,7 +52,15 @@ data class EmbyServerInfo(
             val name = obj.str("ServerName").ifBlank { obj.str("Name") }.ifBlank { obj.str("name") }
             val url = obj.str("url").ifBlank { obj.str("Url") }
             if (id.isBlank() || name.isBlank()) return null
-            return EmbyServerInfo(id, name, url, obj.str("Version").ifBlank { obj.str("version") })
+            val product = obj.str("ProductName").ifBlank { obj.str("productName") }
+            val type = obj.str("ServerType").ifBlank { obj.str("serverType") }
+            val standalone = obj.optBoolean("isStandalone", false) ||
+                product.contains("Standalone", ignoreCase = true) ||
+                type.equals("standalone", ignoreCase = true)
+            return EmbyServerInfo(
+                id, name, url, obj.str("Version").ifBlank { obj.str("version") },
+                standalone, obj.str("Platform").ifBlank { obj.str("platform") }
+            )
         }
     }
 }
@@ -59,8 +76,12 @@ data class EmbyProfile(
     val userName: String,
     val hasSession: Boolean,
     val lastUsedAt: Long,
-    val lastConnectedAt: Long = 0L
+    val lastConnectedAt: Long = 0L,
+    val isLocalServer: Boolean = false,
+    val isStandalone: Boolean = false
 ) {
+    val serverTypeLabel: String
+        get() = if (isStandalone || isLocalServer) "Standalone Server" else "Emby Server"
     val serverDisplayName: String get() = serverName.ifBlank { hostOf(serverUrl) }
 
     companion object {
@@ -74,7 +95,9 @@ data class EmbyProfile(
             userName = obj.str("userName"),
             hasSession = obj.optBoolean("hasSession", false),
             lastUsedAt = obj.optLong("lastUsedAt"),
-            lastConnectedAt = obj.optLong("lastConnectedAt")
+            lastConnectedAt = obj.optLong("lastConnectedAt"),
+            isLocalServer = obj.optBoolean("isLocalServer", false),
+            isStandalone = obj.optBoolean("isStandalone", false)
         )
 
         fun hostOf(url: String): String = try {

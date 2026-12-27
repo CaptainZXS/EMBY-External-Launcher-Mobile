@@ -1,5 +1,19 @@
 # EMBY External Launcher for Android
 
+## Latest Version: 2.0.5 (2026-12-27)
+
+- **GitHub Release:** [EMBY External Launcher Android 2.0.5](https://github.com/CaptainZXS/EMBY-External-Launcher-Mobile/releases/tag/v2.0.5)
+- **Download:** [Emby.External.Laucher.v2.0.5.apk](https://github.com/CaptainZXS/EMBY-External-Launcher-Mobile/releases/download/v2.0.5/Emby.External.Laucher.v2.0.5.apk)
+- **Full changelog:** [CHANGELOG.md](CHANGELOG.md)
+- Companion desktop app: [EMBY External Launcher Desktop 2.0.5](https://github.com/CaptainZXS/EMBY-External-Launcher/releases/tag/v2.0.5)
+
+Highlights: three connection paths (Create New Server, Connect Standalone Server, Emby Server);
+standalone server discovery on loopback port 8098 and UDP 7359; server type identification
+and per-profile labels; unified server switching across Home, Libraries, Landscape/Portrait
+Shorts, Details, Search, playback and artwork; persisted playback progress/favorites/
+Continue Watching via server schema v2; DirectStreamUrl and range streaming; native
+integrated server setup/management UI using existing `EmbyDesign` theme.
+
 ## Standalone media server (host from Android)
 
 The Android application can host its own standalone media server, implemented

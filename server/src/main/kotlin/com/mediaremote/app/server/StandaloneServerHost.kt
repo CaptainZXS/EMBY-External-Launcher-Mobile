@@ -40,14 +40,14 @@ class StandaloneServerHost(
             if (auth.startsWith("Bearer ", true)) return auth.substring(7).trim()
             if (auth.startsWith("Token ", true)) return auth.substring(6).trim('"', ' ')
             request.header("X-Emby-Token").takeIf { it.isNotBlank() }?.let { return it.trim() }
-            val embyAuth = request.header("X-Emby-Authorization")
-            val marker = embyAuth.indexOf("Token=\"", ignoreCase = true)
-            if (marker >= 0) {
-                val rest = embyAuth.substring(marker + 7)
+            for (headerValue in listOf(request.header("X-Emby-Authorization"), auth)) {
+                val marker = headerValue.indexOf("Token=\"", ignoreCase = true)
+                if (marker < 0) continue
+                val rest = headerValue.substring(marker + 7)
                 val end = rest.indexOf('"')
                 if (end >= 0) return rest.substring(0, end).trim()
             }
-            return request.queryValue("token")
+            return request.queryValue("token").ifBlank { request.queryValue("api_key") }
         }
     }
 
@@ -86,11 +86,51 @@ class StandaloneServerHost(
                 Thread { handleClient(client) }.apply { isDaemon = true; name = "standalone-http-client" }.start()
             }
         }.apply { isDaemon = true; name = "standalone-http-accept" }.start()
+        startDiscoveryResponder()
+    }
+
+    private var discoverySocket: java.net.DatagramSocket? = null
+
+    private fun startDiscoveryResponder() {
+        try {
+            val udp = java.net.DatagramSocket(7359)
+            discoverySocket = udp
+            Thread {
+                val buffer = ByteArray(1024)
+                while (running.get() && !udp.isClosed) {
+                    try {
+                        val packet = java.net.DatagramPacket(buffer, buffer.size)
+                        udp.receive(packet)
+                        val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                        if (!text.contains("EmbyServer", ignoreCase = true)) continue
+                        val address = NetworkGuard.lanAddresses(port)
+                            .firstOrNull { !it.contains("127.0.0.1") } ?: baseUrl
+                        val json = ServerJson.toJson(mapOf(
+                            "Address" to address,
+                            "Id" to config.serverId,
+                            "Name" to config.serverName,
+                            "Version" to config.version,
+                            "ProductName" to "Standalone Media Server",
+                            "ServerType" to "standalone"
+                        ))
+                        val bytes = json.toByteArray(Charsets.UTF_8)
+                        udp.send(java.net.DatagramPacket(bytes, bytes.size, packet.address, packet.port))
+                    } catch (_: Exception) {
+                        if (udp.isClosed) break
+                    }
+                }
+            }.apply { isDaemon = true; name = "standalone-udp-discovery" }.start()
+        } catch (_: Exception) {
+            // Port 7359 may already be owned by another Emby-compatible responder.
+            discoverySocket = null
+        }
     }
 
     fun stop() {
         running.set(false)
         try { serverSocket?.close() } catch (_: Exception) { }
+        try { discoverySocket?.close() } catch (_: Exception) { }
+        discoverySocket = null
         serverSocket = null
     }
 
@@ -240,6 +280,8 @@ class StandaloneServerHost(
                 path == "/web/app.css" ->
                     writeBytes(output, method, 200, "text/css; charset=utf-8", BrowserWebUi.Css.toByteArray(Charsets.UTF_8))
 
+                path == "/embywebsocket" -> writeError(output, method, 404, "NOT_IMPLEMENTED",
+                    "WebSocket is not supported by the standalone media server in v1.")
                 method == "GET" && path == "/api/v1/system/info/public" ->
                     writeJson(output, method, 200, serverInfo())
                 method == "GET" && path == "/System/Info/Public" ->
@@ -257,7 +299,8 @@ class StandaloneServerHost(
                         ?: return writeError(output, method, 401, "UNAUTHORIZED", "A valid bearer token is required.")
                     if (path.startsWith("/System/") || path.startsWith("/Users/") ||
                         path.startsWith("/Items/") || path.startsWith("/Videos/") ||
-                        path.startsWith("/Sessions/") || path.startsWith("/Library/")
+                        path.startsWith("/Sessions/") || path.startsWith("/Library/") ||
+                        path.startsWith("/Shows/") || path == "/Genres"
                     ) {
                         handleEmbyCompat(output, request, user)
                     } else if (path.startsWith("/api/v1/")) {
@@ -581,14 +624,31 @@ class StandaloneServerHost(
         "HasConfiguredPassword" to true, "IsAdmin" to user.isAdmin
     )
 
-    private fun embyItem(item: MediaItemDto): Map<String, Any?> {
+    private fun embyUserData(data: UserItemDataDto): Map<String, Any?> = mapOf(
+        "Played" to data.played, "IsFavorite" to data.favorite,
+        "PlaybackPositionTicks" to Math.round(data.positionSeconds * 10_000_000)
+    )
+
+    private fun embyItem(item: MediaItemDto, data: UserItemDataDto): Map<String, Any?> {
         val libType = db.getLibrary(item.libraryId)?.type ?: "othervideos"
+        val streamUrl = "/api/v1/items/${item.id}/stream"
         val streams = mutableListOf<Map<String, Any?>>()
         if (item.videoCodec != null) streams.add(mapOf(
-            "Codec" to item.videoCodec, "CodecType" to "Video", "Width" to item.width,
+            "Codec" to item.videoCodec, "CodecType" to "Video", "Type" to "Video", "Width" to item.width,
             "Height" to item.height, "AverageFrameRate" to item.frameRate
         ))
-        if (item.audioCodec != null) streams.add(mapOf("Codec" to item.audioCodec, "CodecType" to "Audio"))
+        item.audioTracks?.forEach { track ->
+            streams.add(mapOf(
+                "Codec" to track.codec, "CodecType" to "Audio", "Type" to "Audio",
+                "Language" to track.language, "Channels" to track.channels, "DisplayTitle" to track.title
+            ))
+        }
+        item.subtitleTracks?.forEach { track ->
+            streams.add(mapOf(
+                "Codec" to track.codec, "CodecType" to "Subtitle", "Type" to "Subtitle",
+                "Language" to track.language, "DisplayTitle" to track.title
+            ))
+        }
         val obj = linkedMapOf<String, Any?>(
             "Id" to item.id, "Name" to item.title, "Type" to embyItemType(item, libType),
             "MediaType" to if (item.mediaType == "audio") "Audio" else "Video",
@@ -600,10 +660,10 @@ class StandaloneServerHost(
             "SeriesName" to item.seriesName, "IndexNumber" to item.episodeNumber,
             "ParentIndexNumber" to item.seasonNumber, "Album" to item.album,
             "Artists" to item.artist?.let { listOf(it) },
-            "UserData" to mapOf("Played" to false, "IsFavorite" to false, "PlaybackPositionTicks" to 0L),
+            "UserData" to embyUserData(data),
             "MediaSources" to listOf(mapOf(
                 "Id" to item.id, "Name" to item.originalFileName,
-                "Path" to "/api/v1/items/${item.id}/stream", "Protocol" to "Http",
+                "Path" to streamUrl, "DirectStreamUrl" to streamUrl, "Protocol" to "Http",
                 "Container" to item.container, "Size" to item.fileSize,
                 "SupportsDirectPlay" to true, "SupportsDirectStream" to true,
                 "SupportsTranscoding" to false, "Bitrate" to item.bitrate
@@ -615,24 +675,66 @@ class StandaloneServerHost(
         return obj
     }
 
+    private fun embyItem(item: MediaItemDto, userId: String): Map<String, Any?> =
+        embyItem(item, db.getUserItemData(userId, item.id))
+
     private fun writeEmbyPublicInfo(output: OutputStream, method: String) {
         val info = serverInfo()
         writeEmbyJson(output, method, 200, mapOf(
             "Id" to info.serverId, "ServerName" to info.serverName, "Version" to info.version,
+            "ProductName" to "Standalone Media Server", "ServerType" to "standalone",
+            "Platform" to info.platform,
             "LocalAddress" to (info.lanAddresses.firstOrNull() ?: baseUrl),
             "LocalAddresses" to info.lanAddresses, "RemoteAddresses" to emptyList<String>()
         ))
     }
 
+    private fun handlePlaybackReport(path: String, request: HttpRequest, user: UserDto) {
+        if (request.body.isEmpty()) return
+        try {
+            val obj = org.json.JSONObject(String(request.body, Charsets.UTF_8))
+            val itemId = obj.optString("ItemId").takeIf { it.isNotBlank() } ?: return
+            val item = db.getMediaItem(itemId) ?: return
+            val position = obj.optLong("PositionTicks", 0L) / 10_000_000.0
+            if (path.endsWith("/Stopped")) {
+                val duration = item.durationSeconds ?: 0.0
+                val completed = duration > 0.0 && position >= duration * 0.9
+                if (completed) db.upsertUserItemData(user.id, itemId, played = true)
+                else db.upsertUserItemData(user.id, itemId, positionSeconds = position)
+            } else {
+                db.upsertUserItemData(user.id, itemId, positionSeconds = position, played = false)
+            }
+        } catch (_: Exception) { /* malformed playback report must not break the response */ }
+    }
+
     private fun handleEmbyCompat(output: OutputStream, request: HttpRequest, user: UserDto) {
         val method = request.method
-        val parts = request.path.split('/').filter { it.isNotEmpty() }
+        val path = request.path
+        val parts = path.split('/').filter { it.isNotEmpty() }
         when {
-            request.path == "/System/Info" && method == "GET" -> writeEmbyPublicInfo(output, method)
-            request.path == "/System/Users" && method == "GET" ->
+            path == "/System/Info" && method == "GET" -> writeEmbyPublicInfo(output, method)
+            path == "/System/Users" && method == "GET" ->
                 writeEmbyJson(output, method, 200, mapOf("Items" to listOf(embyUser(user))))
-            method == "POST" && (request.path.startsWith("/Sessions/Playing") || request.path == "/Library/Refresh") ->
+            path == "/Library/Refresh" && method == "POST" -> {
+                db.getLibraries().forEach { lib -> try { scanner.startScan(lib.id) } catch (_: Exception) { } }
                 writeHeaders(output, 204, emptyMap())
+            }
+            path == "/Sessions/Logout" && method == "POST" -> writeHeaders(output, 204, emptyMap())
+            method == "POST" && path.startsWith("/Sessions/Playing") -> {
+                handlePlaybackReport(path, request, user)
+                writeHeaders(output, 204, emptyMap())
+            }
+            (path == "/Items/Filters" || (parts.size >= 2 && parts[0] == "Items" && parts[1] == "Filters")) && method == "GET" ->
+                writeEmbyJson(output, method, 200, mapOf(
+                    "Genres" to emptyList<String>(), "OfficialRatings" to emptyList<String>(),
+                    "Tags" to emptyList<String>(), "Years" to emptyList<Int>()
+                ))
+            path == "/Genres" && method == "GET" ->
+                writeEmbyJson(output, method, 200, mapOf("Items" to emptyList<Any>(), "TotalRecordCount" to 0))
+            path == "/Shows/NextUp" && method == "GET" ->
+                writeEmbyJson(output, method, 200, mapOf("Items" to emptyList<Any>(), "TotalRecordCount" to 0))
+            (parts.size == 2 || parts.size == 3) && parts[0] == "Shows" && method == "GET" ->
+                writeEmbyJson(output, method, 200, mapOf("Items" to emptyList<Any>(), "TotalRecordCount" to 0))
             parts.size == 2 && parts[0] == "Users" && method == "GET" ->
                 writeEmbyJson(output, method, 200, embyUser(user))
             parts.size == 3 && parts[0] == "Users" && parts[2] == "Views" && method == "GET" -> {
@@ -642,29 +744,80 @@ class StandaloneServerHost(
                 }
                 writeEmbyJson(output, method, 200, mapOf("Items" to items, "TotalRecordCount" to items.size))
             }
+            parts.size == 4 && parts[0] == "Users" && parts[2] == "Items" && parts[3] == "Resume" && method == "GET" -> {
+                val mediaType = request.queryValue("MediaTypes").lowercase().let {
+                    if (it.contains("video")) "video" else if (it.contains("audio")) "audio" else ""
+                }
+                val limit = request.queryValue("Limit").toIntOrNull() ?: 24
+                val resume = db.getResumeItems(user.id, mediaType.ifBlank { null }, limit)
+                writeEmbyJson(output, method, 200, mapOf(
+                    "Items" to resume.map { embyItem(it.first, it.second) },
+                    "TotalRecordCount" to resume.size
+                ))
+            }
+            parts.size == 4 && parts[0] == "Users" && parts[2] == "Items" && parts[3] == "Latest" && method == "GET" -> {
+                val parentId = request.queryValue("ParentId").ifBlank { null }
+                val limit = request.queryValue("Limit").toIntOrNull() ?: 16
+                val latest = db.getLatestMediaItems(parentId, limit)
+                writeEmbyJson(output, method, 200, mapOf(
+                    "Items" to latest.map { embyItem(it, user.id) },
+                    "TotalRecordCount" to latest.size
+                ))
+            }
             parts.size == 4 && parts[0] == "Users" && parts[2] == "Items" && method == "GET" -> {
                 val item = db.getMediaItem(parts[3]) ?: throw ServerException(404, "NOT_FOUND", "Item not found.")
-                writeEmbyJson(output, method, 200, embyItem(item))
+                writeEmbyJson(output, method, 200, embyItem(item, user.id))
             }
             parts.size == 3 && parts[0] == "Users" && parts[2] == "Items" && method == "GET" -> {
                 val libraryId = request.queryValue("ParentId").ifBlank { request.queryValue("libraryId") }
-                val all = db.getMediaItems(libraryId.ifBlank { null }, search = request.queryValue("SearchTerm").ifBlank { null }, limit = 2000)
+                val all = db.getMediaItems(libraryId.ifBlank { null }, search = request.queryValue("SearchTerm").ifBlank { null }, limit = 5000)
+                val dataMap = db.getUserItemDataMap(user.id)
+                val onlyFavorites = request.queryValue("Filters").contains("IsFavorite", ignoreCase = true) ||
+                    request.queryValue("IsFavorite").equals("true", ignoreCase = true)
+                var rows = all.map { it to (dataMap[it.id] ?: UserItemDataDto(itemId = it.id)) }
+                if (onlyFavorites) rows = rows.filter { it.second.favorite }
+                var dtos = rows.map { embyItem(it.first, it.second) }.toMutableList()
+                val includeTypes = request.queryValue("IncludeItemTypes")
+                if (includeTypes.isNotBlank()) {
+                    val allowed = includeTypes.split(',').map { it.trim() }.toSet()
+                    dtos = dtos.filter { (it["Type"] as? String) in allowed }.toMutableList()
+                }
+                val sortBy = request.queryValue("SortBy").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                val descending = !request.queryValue("SortOrder").equals("Ascending", ignoreCase = true)
+                if (sortBy.any { it.contains("DateCreated", ignoreCase = true) }) {
+                    val sorted = dtos.sortedBy { it["DateCreated"] as? String ?: "" }
+                    dtos = (if (descending) sorted.reversed() else sorted).toMutableList()
+                }
+                val total = dtos.size
                 val start = request.queryValue("StartIndex").toIntOrNull() ?: 0
                 val limit = request.queryValue("Limit").toIntOrNull() ?: 0
-                var dtos = all.map { embyItem(it) }
-                if (limit > 0) dtos = dtos.drop(start).take(limit)
-                writeEmbyJson(output, method, 200, mapOf("Items" to dtos, "TotalRecordCount" to all.size))
+                if (limit > 0) dtos = dtos.drop(start.coerceAtLeast(0)).take(limit).toMutableList()
+                writeEmbyJson(output, method, 200, mapOf("Items" to dtos, "TotalRecordCount" to total))
             }
+            parts.size == 4 && parts[0] == "Users" && (parts[2] == "FavoriteItems" || parts[2] == "PlayedItems") &&
+                (method == "POST" || method == "DELETE") -> {
+                val itemId = parts[3]
+                if (db.getMediaItem(itemId) == null) throw ServerException(404, "NOT_FOUND", "Item not found.")
+                val value = method == "POST"
+                val data = if (parts[2] == "FavoriteItems") db.upsertUserItemData(user.id, itemId, favorite = value)
+                else db.upsertUserItemData(user.id, itemId, played = value)
+                writeEmbyJson(output, method, 200, embyUserData(data))
+            }
+            parts.size >= 3 && parts[0] == "Items" && parts[2] == "Similar" && method == "GET" ->
+                writeEmbyJson(output, method, 200, mapOf("Items" to emptyList<Any>(), "TotalRecordCount" to 0))
             parts.size >= 3 && parts[0] == "Items" && parts[2] == "PlaybackInfo" && method == "POST" -> {
                 val item = db.getMediaItem(parts[1]) ?: throw ServerException(404, "NOT_FOUND", "Item not found.")
                 writeEmbyJson(output, method, 200, mapOf(
                     "PlaySessionId" to ServerCrypto.newId(),
-                    "MediaSources" to (embyItem(item)["MediaSources"] ?: emptyList<Any>())
+                    "MediaSources" to (embyItem(item, user.id)["MediaSources"] ?: emptyList<Any>())
                 ))
             }
             parts.size >= 4 && parts[0] == "Items" && parts[2] == "Images" && method == "GET" ->
                 serveArtwork(output, method, parts[1], "landscape")
-            parts.size >= 3 && parts[0] == "Videos" && parts[2] == "stream" && (method == "GET" || method == "HEAD") -> {
+            (parts.size >= 3 && parts[0] == "Videos" && parts[2].startsWith("stream", ignoreCase = true) ||
+                parts.size >= 3 && parts[0] == "Audio" && parts[2].equals("universal", ignoreCase = true) ||
+                parts.size >= 3 && parts[0] == "Items" && (parts[2] == "Download" || parts[2] == "File")) &&
+                (method == "GET" || method == "HEAD") -> {
                 val item = db.getMediaItem(parts[1]) ?: throw ServerException(404, "NOT_FOUND", "Item not found.")
                 streamMedia(output, request, item)
             }

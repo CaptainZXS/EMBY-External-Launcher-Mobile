@@ -165,6 +165,7 @@ private object Routes {
     const val HORIZONTAL = NavCustomizationRules.ROUTE_HORIZONTAL
     const val CUSTOMIZE_HOME = "customize-home"
     const val SEARCH = "search"
+    const val SERVER_DASHBOARD = "standalone-server-dashboard"
     const val OFFLINE = "offline"
     const val DETAILS_PATTERN = "details/{itemId}"
     const val LIBRARY_PATTERN = NavCustomizationRules.ROUTE_LIBRARY_PATTERN
@@ -302,10 +303,11 @@ fun LauncherRoot(launcher: LauncherViewModel = viewModel()) {
     // or server-IP rediscovery returns the user to the exact page they were on
     // instead of recreating the app at Home.
     val activeNow = sessionState as? SessionState.Active
+    var showServerSetup by remember { mutableStateOf(false) }
     var preservedSession by remember { mutableStateOf<SessionState.Active?>(null) }
     LaunchedEffect(sessionState) {
         when (val state = sessionState) {
-            is SessionState.Active -> preservedSession = state
+            is SessionState.Active -> { preservedSession = state; showServerSetup = false }
             is SessionState.NoSession, is SessionState.Expired -> preservedSession = null
             else -> Unit
         }
@@ -457,12 +459,21 @@ fun LauncherRoot(launcher: LauncherViewModel = viewModel()) {
                             onSignOut = { launcher.signOut() },
                             openRemote = openRemote
                         )
-                        is SessionState.NoSession, is SessionState.Expired -> AuthScreen(
-                            viewModel = launcher,
-                            onOpenRemote = openRemote,
-                            onExportCredentials = requestExport,
-                            onImportCredentials = requestImport
-                        )
+                        is SessionState.NoSession, is SessionState.Expired -> {
+                            if (showServerSetup) {
+                                com.mediaremote.app.server.ui.ServerSetupFlow(
+                                    onClose = { showServerSetup = false }
+                                )
+                            } else {
+                                AuthScreen(
+                                    viewModel = launcher,
+                                    onOpenRemote = openRemote,
+                                    onCreateServer = { showServerSetup = true },
+                                    onExportCredentials = requestExport,
+                                    onImportCredentials = requestImport
+                                )
+                            }
+                        }
                         is SessionState.Offline -> OfflineScreen(state, launcher, openRemote)
                         is SessionState.Error -> ErrorScreen(state, launcher, openRemote)
                         is SessionState.Active -> Unit
@@ -1061,8 +1072,16 @@ private fun LauncherScaffold(
                                     onOpenRemote = openRemote,
                                     onOpenShorts = openShorts,
                                     onOpenCustomizeHome = openCustomizeHome,
-                                    onOpenOffline = openOffline
+                                    onOpenOffline = openOffline,
+                                    onOpenStandaloneServer = {
+                                        navController.navigate(Routes.SERVER_DASHBOARD) { launchSingleTop = true }
+                                    },
+                                    onSwitchToLocalServer = { launcher.switchToLocalServer() },
+                                    onSwitchToEmbyServer = { launcher.switchToEmbyServer() }
                                 )
+                            }
+                            composable(Routes.SERVER_DASHBOARD) {
+                                com.mediaremote.app.server.ui.ServerDashboardRoute(onClose = onBack)
                             }
                             composable(Routes.OFFLINE) {
                                 val offlineViewModel: OfflineLibraryViewModel =
@@ -1197,6 +1216,7 @@ private fun topBarTitle(route: String?, entry: NavBackStackEntry?): String = whe
     Routes.SHORTS -> "Shorts"
     Routes.HORIZONTAL -> "Horizontal Videos"
     Routes.OFFLINE -> "Offline"
+    Routes.SERVER_DASHBOARD -> "Media Server"
     Routes.DETAILS_PATTERN -> "Details"
     Routes.LIBRARY_PATTERN -> entry?.arguments?.getString("title").orEmpty().ifBlank { "Library" }
     else -> "EMBY External Launcher"

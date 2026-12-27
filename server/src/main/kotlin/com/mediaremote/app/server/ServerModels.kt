@@ -133,9 +133,19 @@ data class ItemsResponseDto(val items: List<MediaItemDto> = emptyList(), val tot
 data class FoldersResponseDto(val folders: List<RegisteredFolderDto> = emptyList())
 data class LibrariesResponseDto(val libraries: List<LibraryDto> = emptyList())
 data class ScansResponseDto(val scans: List<ScanProgressDto> = emptyList())
+data class ScanListDto(val scans: List<ScanProgressDto> = emptyList())
+data class LibraryListDto(val libraries: List<LibraryDto> = emptyList())
 data class ScanIdDto(val scanId: String = "")
 data class ArtworkJobIdDto(val jobId: String = "")
 data class ErrorDto(val code: String = "INTERNAL_ERROR", val message: String = "")
+
+data class UserItemDataDto(
+    val itemId: String = "",
+    var played: Boolean = false,
+    var favorite: Boolean = false,
+    var positionSeconds: Double = 0.0,
+    var updatedAt: String = ""
+)
 
 data class ScanProgressDto(
     val scanId: String = "",

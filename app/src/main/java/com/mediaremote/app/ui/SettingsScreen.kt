@@ -114,7 +114,10 @@ fun SettingsScreen(
     onOpenRemote: () -> Unit,
     onOpenShorts: () -> Unit,
     onOpenCustomizeHome: () -> Unit,
-    onOpenOffline: () -> Unit = {}
+    onOpenOffline: () -> Unit = {},
+    onOpenStandaloneServer: () -> Unit = {},
+    onSwitchToLocalServer: () -> Unit = {},
+    onSwitchToEmbyServer: () -> Unit = {}
 ) {
     val bottomInset = LocalEmbyContentBottomInset.current
     val viewModel = appViewModel { SettingsViewModel(it.repository, it.preferences, it.shortsRepository, it.appIconManager, it.smartChapters) }
@@ -135,7 +138,7 @@ fun SettingsScreen(
         try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
         } catch (_: Exception) {
-            "4.0.4"
+            "2.0.5"
         }
     }
 
@@ -510,6 +513,45 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(12.dp))
             RemoteConnectButton(onClick = onOpenRemote, modifier = Modifier.fillMaxWidth())
+        }
+
+        // --------------------------------------------------- Standalone Server
+        SettingsSectionTitle("Standalone Media Server")
+        SettingsCard {
+            Text(
+                text = "Manage your hosted media server",
+                style = MaterialTheme.typography.titleSmall,
+                color = LauncherColors.TextPrimary
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Run a standalone media server in the background on this device, register SAF folders, create libraries and scan media.",
+                style = MaterialTheme.typography.bodySmall,
+                color = LauncherColors.TextSecondary
+            )
+            Spacer(Modifier.height(12.dp))
+            com.mediaremote.app.ui.design.EmbyPrimaryButton(
+                text = "Open Media Server",
+                onClick = onOpenStandaloneServer,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (launcher.hasLocalServerSession) {
+                    com.mediaremote.app.ui.design.EmbySecondaryButton(
+                        text = "Switch to Local Server",
+                        onClick = onSwitchToLocalServer,
+                        modifier = Modifier.weight(1f), compact = true
+                    )
+                }
+                if (launcher.hasEmbyServerSession) {
+                    com.mediaremote.app.ui.design.EmbySecondaryButton(
+                        text = "Switch to Emby Server",
+                        onClick = onSwitchToEmbyServer,
+                        modifier = Modifier.weight(1f), compact = true
+                    )
+                }
+            }
         }
 
         // ------------------------------------------------------------ Media

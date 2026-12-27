@@ -721,7 +721,11 @@ class EmbyRepository(
                 // Same stable server seen at a second address: keep the first.
                 if (idKey in byId) continue
                 val name = obj.str("name").ifBlank { obj.str("host") }.ifBlank { EmbyProfile.hostOf(url) }
-                val server = EmbyServerInfo(id = id, name = name, url = url, version = obj.str("version"))
+                val server = EmbyServerInfo(
+                    id = id, name = name, url = url, version = obj.str("version"),
+                    isStandalone = obj.optBoolean("isStandalone", false),
+                    platform = obj.str("platform")
+                )
                 byUrl[urlKey] = server
                 byId[idKey] = server
             }
@@ -747,7 +751,9 @@ class EmbyRepository(
             id = outcome.server.str("id"),
             name = outcome.server.str("name"),
             url = EmbyUrlUtils.normalizeServerUrl(outcome.server.str("url")) ?: rawUrl.trim(),
-            version = outcome.server.str("version")
+            version = outcome.server.str("version"),
+            isStandalone = outcome.server.optBoolean("isStandalone", false),
+            platform = outcome.server.str("platform")
         )
         if (server.id.isBlank() || server.name.isBlank()) {
             return@withContext ApiResult.Error(
@@ -809,11 +815,15 @@ class EmbyRepository(
             clearHomeCache()
             val active = storage.activeSession() ?: session
             val profiles = storage.profiles()
+            val activeProfile = profiles.firstOrNull { it.key == active.profileKey }
             val server = EmbyServerInfo(
                 id = active.serverId,
                 name = active.serverName.ifBlank { EmbyProfile.hostOf(active.serverUrl) },
                 url = active.serverUrl,
-                version = active.serverVersion
+                version = active.serverVersion,
+                isStandalone = activeProfile?.isStandalone == true ||
+                    outcome.server?.optBoolean("isStandalone", false) == true,
+                platform = outcome.server?.str("platform").orEmpty()
             )
             _sessionState.value = SessionState.Active(
                 session = active,
